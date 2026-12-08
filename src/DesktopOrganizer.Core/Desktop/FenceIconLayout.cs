@@ -25,21 +25,23 @@ public static class FenceIconLayout
             (FenceInteractionGeometry.HeaderHeight + 8) * scale + index / columns * Math.Max(metrics.StepY, metrics.ItemHeight) - metrics.BoundsOffsetY);
     }
 
-    public static Fence ConstrainResize(Fence fence, Fence original, FenceHit hit, IconGridMetrics metrics, double scale)
+    public static Fence ConstrainResize(Fence fence, Fence original, FenceHit hit, IconGridMetrics metrics, double scale, bool allowScroll = false)
     {
         if (fence.Icons.IsEmpty || fence.IsCollapsed || hit == FenceHit.Header) return fence;
         var width = Math.Max(fence.Width, MinimumWidth(metrics, scale));
-        var height = Math.Max(fence.Height, RequiredHeight(width, fence.Icons.Length, metrics, scale));
+        var minHeight = allowScroll ? FenceInteractionGeometry.MinimumHeight * scale : RequiredHeight(width, fence.Icons.Length, metrics, scale);
+        var height = Math.Max(fence.Height, minHeight);
         var x = hit.HasFlag(FenceHit.Left) ? original.X + original.Width - width : fence.X;
         var y = hit.HasFlag(FenceHit.Top) ? original.Y + original.Height - height : fence.Y;
         return fence.WithBounds(x, y, width, height);
     }
 
-    public static Fence Arrange(Fence fence, IconGridMetrics metrics, double scale)
+    public static Fence Arrange(Fence fence, IconGridMetrics metrics, double scale, bool allowScroll = false)
     {
         if (fence.Icons.IsEmpty) return fence;
         var width = Math.Max(fence.Width, MinimumWidth(metrics, scale));
-        var height = Math.Max(fence.Height, RequiredHeight(width, fence.Icons.Length, metrics, scale));
+        var minHeight = allowScroll ? FenceInteractionGeometry.MinimumHeight * scale : RequiredHeight(width, fence.Icons.Length, metrics, scale);
+        var height = Math.Max(fence.Height, minHeight);
         var columns = Columns(width, metrics, scale);
         var assignments = new DesktopIconAssignment[fence.Icons.Length];
         for (var i = 0; i < assignments.Length; i++)

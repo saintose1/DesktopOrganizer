@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using DesktopOrganizer.Core.Desktop;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -25,6 +26,9 @@ internal sealed class DesktopIconEvents : IDisposable
     private NativeMethods.Point _pressPoint;
     private bool _dragNotified;
     private int _dragX, _dragY;
+    private long _lastHoverNotifyAt;
+    private NativeMethods.Point _lastHoverPoint;
+    private bool _hasHoverPoint;
     private const uint ShellChanged = 0x8003;
     public IDesktopSelectionReader? SelectionReader { get; set; }
     public bool GestureActive => _desktopPress;
@@ -33,7 +37,7 @@ internal sealed class DesktopIconEvents : IDisposable
     public event Action<string>? Removed;
     public event Action? StackingChanged;
     public event Action<ExplorerPointerEvent>? Pointer;
-    public event Action? PointerMoved;
+    public event Action<NativeMethods.Point>? PointerMoved;
     public DesktopIconEvents(ILogger logger, ExplorerInteractionTrace? trace = null) { _callback = OnEvent; _logger = logger; _trace = trace; }
     public void Connect(DesktopHandles? handles)
     {
@@ -79,13 +83,31 @@ internal sealed class DesktopIconEvents : IDisposable
                 {
                     using var dpi = new DesktopDpiScope();
                     // WM_INPUT's queued screen point preserves the press origin even if the cursor has since moved.
-                    receiver.OnRawMouse(input.Mouse.Buttons, MouseMessagePoint.Unpack(NativeMethods.GetMessagePos()));
-                    receiver.PointerMoved?.Invoke();
+                    var point = MouseMessagePoint.Unpack(NativeMethods.GetMessagePos());
+                    receiver.OnRawMouse(input.Mouse.Buttons, point);
+                    receiver.NotifyPointerMoved(input.Mouse.Buttons, point);
                 }
             }
             catch (Exception error) { System.Diagnostics.Debug.WriteLine(error); }
         }
         return NativeMethods.DefWindowProc(window, message, wParam, lParam);
+    }
+    private void NotifyPointerMoved(ushort buttons, NativeMethods.Point point)
+    {
+        var handler = PointerMoved;
+        if (handler is null) return;
+        // High-polling mice (up to 1000 Hz) fire WM_INPUT even while another app is active.
+        // Deliver button transitions immediately, and coalesce pure movement to ~60 Hz.
+        if (buttons == 0)
+        {
+            if (_hasHoverPoint && point.X == _lastHoverPoint.X && point.Y == _lastHoverPoint.Y) return;
+            var now = Stopwatch.GetTimestamp();
+            if (_lastHoverNotifyAt != 0 && Stopwatch.GetElapsedTime(_lastHoverNotifyAt, now).TotalMilliseconds < 16) return;
+            _lastHoverNotifyAt = now;
+        }
+        else _lastHoverNotifyAt = Stopwatch.GetTimestamp();
+        _lastHoverPoint = point; _hasHoverPoint = true;
+        handler.Invoke(point);
     }
     private void OnRawMouse(ushort buttons, NativeMethods.Point point)
     {

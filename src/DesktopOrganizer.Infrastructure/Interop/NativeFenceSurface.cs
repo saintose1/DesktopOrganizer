@@ -6,7 +6,7 @@ using DesktopOrganizer.Core.Models;
 
 namespace DesktopOrganizer.Infrastructure.Interop;
 
-/// <summary>Two compositor-owned images: uniform body below Explorer; alpha-only frame above Explorer.</summary>
+/// <summary>Two compositor-owned images: rounded uniform body below Explorer; alpha-only rounded frame + scrollbar above Explorer.</summary>
 internal sealed class NativeFenceSurface : IDisposable
 {
     public nint Frame { get; }
@@ -16,56 +16,49 @@ internal sealed class NativeFenceSurface : IDisposable
     private readonly LayeredBitmap _body = new(), _frame = new();
     private byte[]? _header;
     private int _headerHeight;
+    private int _radius;
     private FenceAppearance? _appearance;
+    private ScrollThumbMetrics? _scrollThumb;
     private HeightResources? _heightResources;
     public double LayeredUpdateMilliseconds => _body.PresentMilliseconds + _frame.PresentMilliseconds;
     public long BitmapAllocations => _body.Allocations + _frame.Allocations;
     public long HeightRegionUpdates { get; private set; }
     public double HeightRegionMilliseconds { get; private set; }
     public NativeFenceSurface(nint frame, nint background) { Frame = frame; Background = background; }
-    public void Update(Fence fence, FenceSurfaceLayout layout, double scale, byte[]? header, FenceHit hover, DesktopArea area, bool prepareOnly = false)
+
+    public void Update(Fence fence, FenceSurfaceLayout layout, double scale, byte[]? header, FenceHit hover, DesktopArea area,
+        bool prepareOnly = false, ScrollThumbMetrics? scrollThumb = null)
     {
         var old = Layout; var previousHeader = _headerHeight;
         var appearanceChanged = _appearance != fence.Appearance;
         var bodyChanged = _appearance?.BodyColor != fence.Appearance.BodyColor || _appearance?.BodyOpacity != fence.Appearance.BodyOpacity;
+        var scrollChanged = _scrollThumb != scrollThumb;
         _appearance = fence.Appearance;
+        _scrollThumb = scrollThumb;
         Layout = layout;
         _headerHeight = Math.Clamp((int)Math.Ceiling(fence.Y + FenceInteractionGeometry.HeaderHeight * scale - layout.Y), 0, layout.Height);
         if (header is not null) _header = header;
         var resized = old.Width != layout.Width || old.Height != layout.Height;
         var borderWidth = (int)Math.Ceiling(FenceInteractionGeometry.Border * scale);
+        _radius = ComputeRadius(layout.Width, layout.Height, scale);
+
         if (resized || previousHeader != _headerHeight || bodyChanged)
         {
             var bodyPixel = AppearancePixels.FromHex(fence.Appearance.BodyColor, fence.Appearance.BodyOpacity);
             _body.Ensure(layout.Width, layout.Height, 0);
-            for (var y = 0; y < layout.Height; y++)
-            {
-                var row = _body.Row(y, layout.Width); row.Clear();
-                if (y >= _headerHeight && y < layout.Height - borderWidth && layout.Width > 2 * borderWidth)
-                    row.Slice(borderWidth, layout.Width - 2 * borderWidth).Fill(bodyPixel);
-            }
+            RenderBodyRows(0, layout.Height, layout.Width, layout.Height, _headerHeight, _radius, bodyPixel);
             if (!prepareOnly) { _body.Present(Background, layout.X, layout.Y, layout.Width, layout.Height); Presents++; }
         }
-        var repaint = resized || header is not null || previousHeader != _headerHeight || appearanceChanged;
-        if (!prepareOnly && (resized || previousHeader != _headerHeight)) SetFrameRegion(layout, borderWidth);
+
+        var repaint = resized || header is not null || previousHeader != _headerHeight || appearanceChanged || scrollChanged;
+        if (!prepareOnly && (resized || previousHeader != _headerHeight)) SetFrameRegion(layout, borderWidth, _radius);
         if (repaint)
         {
             _frame.Ensure(layout.Width, layout.Height, 0);
-            var edge = AppearancePixels.FromHex(fence.Appearance.BorderColor, fence.Appearance.BorderOpacity);
-            if (edge == 0) edge = 0x01000000; // Retain the existing invisible resize hit area.
-            if (hover is not FenceHit.None and not FenceHit.Header and not FenceHit.Collapse)
-                edge = AppearancePixels.FromHex(fence.Appearance.BorderColor, Math.Min(100, fence.Appearance.BorderOpacity + 15));
-            for (var y = 0; y < layout.Height; y++)
-            {
-                var row = _frame.Row(y, layout.Width); row.Clear();
-                // A barely visible alpha keeps the entire resize grip interactive, not only its 1px outline.
-                if (y < borderWidth || y >= layout.Height - borderWidth) row.Fill(0x01000000);
-                else { row[..Math.Min(borderWidth, row.Length)].Fill(0x01000000); row[Math.Max(0, row.Length - borderWidth)..].Fill(0x01000000); }
-                if (y < _headerHeight && _header is not null)
-                    MemoryMarshal.Cast<byte, uint>(_header.AsSpan(y * layout.Width * 4, layout.Width * 4)).CopyTo(row);
-                row[0] = edge; row[^1] = edge;
-                if (y == 0 || y == layout.Height - 1) row.Fill(edge);
-            }
+            var edge = ComputeEdgePixel(fence.Appearance, hover);
+            RenderFrameRows(0, layout.Height, layout.Width, layout.Height, _headerHeight, borderWidth, _radius, edge);
+            if (!prepareOnly && scrollThumb is { } thumb && layout.Height > _headerHeight + borderWidth + 12)
+                DrawScrollThumb(layout.Width, layout.Height, _headerHeight, borderWidth, scale, thumb, fence.Appearance.TextColor);
             if (!prepareOnly) { _frame.Present(Frame, layout.X, layout.Y, layout.Width, layout.Height); Presents++; }
         }
         if (!prepareOnly && !resized && (old.X != layout.X || old.Y != layout.Y))
@@ -77,6 +70,7 @@ internal sealed class NativeFenceSurface : IDisposable
             if (batch == 0 || !NativeMethods.EndDeferWindowPos(batch)) throw new Win32Exception(Marshal.GetLastWin32Error());
         }
     }
+
     public void PrepareHeightAnimation(Fence fence, FenceSurfaceLayout maximum, double scale, byte[] header, FenceHit hover, DesktopArea area)
     {
         EndHeightAnimation();
@@ -84,14 +78,12 @@ internal sealed class NativeFenceSurface : IDisposable
         _appearance = null; // Rasterize the maximum-size cache once, without changing native geometry.
         Update(fence, maximum, scale, header, hover, area, prepareOnly: true);
         Layout = old;
-        var edge = AppearancePixels.FromHex(fence.Appearance.BorderColor, fence.Appearance.BorderOpacity);
-        if (edge == 0) edge = 0x01000000;
-        if (hover is not FenceHit.None and not FenceHit.Header and not FenceHit.Collapse)
-            edge = AppearancePixels.FromHex(fence.Appearance.BorderColor, Math.Min(100, fence.Appearance.BorderOpacity + 15));
-        _heightResources = new(maximum, (int)Math.Ceiling(FenceInteractionGeometry.Border * scale), edge,
+        var edge = ComputeEdgePixel(fence.Appearance, hover);
+        _heightResources = new(maximum, (int)Math.Ceiling(FenceInteractionGeometry.Border * scale), scale, edge,
             AppearancePixels.FromHex(fence.Appearance.BodyColor, fence.Appearance.BodyOpacity));
         if (_heightResources.InnerRegion == 0) { EndHeightAnimation(); throw new Win32Exception(Marshal.GetLastWin32Error()); }
     }
+
     public void PresentHeight(FenceSurfaceLayout layout)
     {
         var resources = _heightResources ?? throw new InvalidOperationException("Height animation is not prepared.");
@@ -99,37 +91,141 @@ internal sealed class NativeFenceSurface : IDisposable
             layout.Height < 1 || layout.Height > resources.Maximum.Height) throw new InvalidOperationException("Animation left its cached geometry.");
         if (Layout == layout) return; // Subpixel progress must not submit duplicate integer geometry.
         var width = layout.Width; var border = resources.Border;
-        if (resources.LastBottom >= 0)
+        var radius = ComputeRadius(width, layout.Height, resources.Scale);
+        var maxRadius = ComputeRadius(width, resources.Maximum.Height, resources.Scale);
+        var band = Math.Max(border, maxRadius) + 2;
+
+        if (resources.LastHeight > 0)
         {
-            var row = _frame.Row(resources.LastBottom, width); row.Clear();
-            if (resources.LastBottom < _headerHeight && _header is not null)
-                MemoryMarshal.Cast<byte, uint>(_header.AsSpan(resources.LastBottom * width * 4, width * 4)).CopyTo(row);
-            else { row[..Math.Min(border, width)].Fill(0x01000000); row[Math.Max(0, width - border)..].Fill(0x01000000); }
-            row[0] = row[^1] = resources.Edge;
-            if (resources.LastBottom == 0 || resources.LastBottom == resources.Maximum.Height - 1) row.Fill(resources.Edge);
-            for (var y = Math.Max(_headerHeight, resources.LastBottom + 1 - border); y <= resources.LastBottom; y++) RestoreBodyRow(y);
+            var restoreStart = Math.Max(0, resources.LastHeight - band);
+            var restoreEnd = Math.Min(resources.Maximum.Height, resources.LastHeight);
+            RenderBodyRows(restoreStart, restoreEnd, width, resources.Maximum.Height, _headerHeight, maxRadius, resources.Body);
+            RenderFrameRows(restoreStart, restoreEnd, width, resources.Maximum.Height, _headerHeight, border, maxRadius, resources.Edge);
         }
-        for (var y = Math.Max(_headerHeight, layout.Height - border); y < layout.Height; y++) _body.Row(y, width).Clear();
-        _frame.Row(layout.Height - 1, width).Fill(resources.Edge);
-        resources.LastBottom = layout.Height - 1;
+
+        var drawStart = Math.Max(0, layout.Height - band);
+        RenderBodyRows(drawStart, layout.Height, width, layout.Height, _headerHeight, radius, resources.Body);
+        RenderFrameRows(drawStart, layout.Height, width, layout.Height, _headerHeight, border, radius, resources.Edge);
+        resources.LastHeight = layout.Height;
+
         var regionStarted = Stopwatch.GetTimestamp();
-        SetFrameRegion(layout, border, resources.InnerRegion);
+        SetFrameRegion(layout, border, radius, resources.InnerRegion);
         HeightRegionMilliseconds += Stopwatch.GetElapsedTime(regionStarted).TotalMilliseconds; HeightRegionUpdates++;
         _body.Present(Background, layout.X, layout.Y, width, layout.Height);
         _frame.Present(Frame, layout.X, layout.Y, width, layout.Height);
         Presents += 2; Layout = layout;
-        void RestoreBodyRow(int y)
+    }
+
+    public void EndHeightAnimation() { _heightResources?.Dispose(); _heightResources = null; }
+
+    private void RenderBodyRows(int startY, int endY, int width, int height, int headerHeight, int radius, uint bodyPixel)
+    {
+        var r = (float)radius;
+        for (var y = startY; y < endY; y++)
         {
-            var row = _body.Row(y, width); row.Clear();
-            if (y < resources.Maximum.Height - border && width > 2 * border) row.Slice(border, width - 2 * border).Fill(resources.Body);
+            var row = _body.Row(y, width);
+            row.Clear();
+            if (y < headerHeight || y >= height - 1 || width <= 2) continue;
+            var inBottomCornerBand = y >= height - radius;
+            if (!inBottomCornerBand)
+            {
+                row.Slice(1, width - 2).Fill(bodyPixel);
+            }
+            else
+            {
+                for (var x = 1; x < width - 1; x++)
+                {
+                    var cov = CornerFillCoverage(x, y, width, height, r, topCorners: false);
+                    if (cov > 0f) row[x] = cov >= 0.999f ? bodyPixel : ScalePremul(bodyPixel, cov);
+                }
+            }
         }
     }
-    public void EndHeightAnimation() { _heightResources?.Dispose(); _heightResources = null; }
-    private void SetFrameRegion(FenceSurfaceLayout layout, int border, nint cachedInner = 0)
+
+    private void RenderFrameRows(int startY, int endY, int width, int height, int headerHeight, int border, int radius, uint edge)
+    {
+        var r = (float)radius;
+        var divider = ScalePremul(edge, 0.55f);
+        for (var y = startY; y < endY; y++)
+        {
+            var row = _frame.Row(y, width);
+            row.Clear();
+
+            // Subtle resize hit area inside rounded hull.
+            if (y < border || y >= height - border) row.Fill(0x01000000);
+            else
+            {
+                row[..Math.Min(border, width)].Fill(0x01000000);
+                row[Math.Max(0, width - border)..].Fill(0x01000000);
+            }
+
+            if (y < headerHeight && _header is not null)
+                MemoryMarshal.Cast<byte, uint>(_header.AsSpan(y * width * 4, width * 4)).CopyTo(row);
+
+            // Hairline separator between header and body when expanded.
+            if (y == headerHeight - 1 && height > headerHeight + 2 && width > 2)
+            {
+                for (var x = 1; x < width - 1; x++)
+                    row[x] = BlendOver(row[x], divider);
+            }
+
+            var inCornerBand = y < radius || y >= height - radius;
+            if (!inCornerBand)
+            {
+                row[0] = edge;
+                row[width - 1] = edge;
+            }
+            else
+            {
+                for (var x = 0; x < width; x++)
+                {
+                    var dist = SignedDistRoundedRect(x + 0.5f, y + 0.5f, width, height, r);
+                    if (dist >= 0.5f) { row[x] = 0; continue; }
+                    var fillCov = Math.Clamp(0.5f - dist, 0f, 1f);
+                    if (fillCov < 0.999f) row[x] = ScalePremul(row[x], fillCov);
+                    // 1px anti-aliased rounded border ring around dist in [-1.0, 0.0]
+                    var strokeCov = Math.Clamp(0.5f - MathF.Abs(dist + 0.5f), 0f, 1f);
+                    if (strokeCov > 0f) row[x] = BlendOver(row[x], ScalePremul(edge, strokeCov));
+                }
+            }
+        }
+    }
+
+    private void DrawScrollThumb(int width, int height, int headerHeight, int border, double scale, ScrollThumbMetrics thumb, string textColor)
+    {
+        var trackTop = headerHeight + Math.Max(4, (int)Math.Round(4 * scale));
+        var trackBottom = height - border - Math.Max(4, (int)Math.Round(4 * scale));
+        var trackHeight = trackBottom - trackTop;
+        if (trackHeight < 12) return;
+        var thumbWidth = Math.Clamp((int)Math.Round(4 * scale), 3, 6);
+        var thumbRight = width - Math.Max(4, (int)Math.Round(4 * scale));
+        var thumbLeft = Math.Max(1, thumbRight - thumbWidth);
+        var thumbHeight = Math.Max((int)Math.Round(18 * scale), (int)Math.Round(trackHeight * thumb.HeightFraction));
+        var thumbTop = trackTop + (int)Math.Round((trackHeight - thumbHeight) * (thumb.TopFraction / Math.Max(0.0001, 1.0 - thumb.HeightFraction)));
+        thumbTop = Math.Clamp(thumbTop, trackTop, trackBottom - thumbHeight);
+        var thumbBottom = Math.Min(trackBottom, thumbTop + thumbHeight);
+        var pillColor = AppearancePixels.FromHex(textColor, 48);
+        var capRadius = thumbWidth * 0.5f;
+
+        for (var y = thumbTop; y < thumbBottom; y++)
+        {
+            var row = _frame.Row(y, width);
+            for (var x = thumbLeft; x < thumbRight; x++)
+            {
+                var dist = SignedDistRoundedRect(x - thumbLeft + 0.5f, y - thumbTop + 0.5f, thumbRight - thumbLeft, thumbBottom - thumbTop, capRadius);
+                var cov = Math.Clamp(0.5f - dist, 0f, 1f);
+                if (cov > 0f) row[x] = BlendOver(row[x], ScalePremul(pillColor, cov));
+            }
+        }
+    }
+
+    private void SetFrameRegion(FenceSurfaceLayout layout, int border, int radius, nint cachedInner = 0)
     {
         // Per-pixel alpha affects composition/hit testing, but Explorer's CLIPSIBLINGS uses the HWND region.
         // A full rectangular frame would prevent the real ListView from painting icons in its transparent content.
-        var outer = NativeMethods.CreateRectRgn(0, 0, layout.Width, layout.Height);
+        var outer = radius > 1
+            ? NativeMethods.CreateRoundRectRgn(0, 0, layout.Width + 1, layout.Height + 1, radius * 2, radius * 2)
+            : NativeMethods.CreateRectRgn(0, 0, layout.Width, layout.Height);
         var inner = cachedInner == 0 ? NativeMethods.CreateRectRgn(0, 0, 0, 0) : cachedInner;
         try
         {
@@ -141,18 +237,74 @@ internal sealed class NativeFenceSurface : IDisposable
         }
         finally { if (outer != 0) NativeMethods.DeleteObject(outer); if (cachedInner == 0 && inner != 0) NativeMethods.DeleteObject(inner); }
     }
+
+    private static int ComputeRadius(int width, int height, double scale) =>
+        Math.Clamp((int)Math.Round(10 * scale), 4, Math.Max(4, Math.Min(width, height) / 2));
+
+    private static uint ComputeEdgePixel(FenceAppearance appearance, FenceHit hover)
+    {
+        var edge = AppearancePixels.FromHex(appearance.BorderColor, appearance.BorderOpacity);
+        if (edge == 0) edge = 0x01000000;
+        if (hover is not FenceHit.None and not FenceHit.Header and not FenceHit.Collapse)
+            edge = AppearancePixels.FromHex(appearance.BorderColor, Math.Min(100, appearance.BorderOpacity + 15));
+        return edge;
+    }
+
+    private static float SignedDistRoundedRect(float px, float py, float w, float h, float r)
+    {
+        var hx = w * 0.5f - r;
+        var hy = h * 0.5f - r;
+        var dx = MathF.Abs(px - w * 0.5f) - hx;
+        var dy = MathF.Abs(py - h * 0.5f) - hy;
+        var ox = MathF.Max(dx, 0f);
+        var oy = MathF.Max(dy, 0f);
+        return MathF.Sqrt(ox * ox + oy * oy) + MathF.Min(MathF.Max(dx, dy), 0f) - r;
+    }
+
+    private static float CornerFillCoverage(int x, int y, int width, int height, float r, bool topCorners)
+    {
+        if (!topCorners && y < height - r) return 1f;
+        var dist = SignedDistRoundedRect(x + 0.5f, y + 0.5f, width, height, r);
+        return Math.Clamp(0.5f - dist, 0f, 1f);
+    }
+
+    private static uint ScalePremul(uint bgra, float alpha)
+    {
+        if (alpha <= 0f) return 0;
+        var b = (uint)(byte)Math.Clamp((int)MathF.Round((bgra & 0xFF) * alpha), 0, 255);
+        var g = (uint)(byte)Math.Clamp((int)MathF.Round(((bgra >> 8) & 0xFF) * alpha), 0, 255);
+        var r = (uint)(byte)Math.Clamp((int)MathF.Round(((bgra >> 16) & 0xFF) * alpha), 0, 255);
+        var a = (uint)(byte)Math.Clamp((int)MathF.Round(((bgra >> 24) & 0xFF) * alpha), 0, 255);
+        return b | (g << 8) | (r << 16) | (a << 24);
+    }
+
+    private static uint BlendOver(uint dst, uint src)
+    {
+        var sa = (src >> 24) & 0xFF;
+        if (sa == 0) return dst;
+        if (sa == 255) return src;
+        var inv = (255u - sa) / 255f;
+        var b = (uint)Math.Min(255, (int)(src & 0xFF) + (int)MathF.Round((dst & 0xFF) * inv));
+        var g = (uint)Math.Min(255, (int)((src >> 8) & 0xFF) + (int)MathF.Round(((dst >> 8) & 0xFF) * inv));
+        var r = (uint)Math.Min(255, (int)((src >> 16) & 0xFF) + (int)MathF.Round(((dst >> 16) & 0xFF) * inv));
+        var a = (uint)Math.Min(255, (int)sa + (int)MathF.Round(((dst >> 24) & 0xFF) * inv));
+        return b | (g << 8) | (r << 16) | (a << 24);
+    }
+
     public void Paint(nint window)
     {
         NativeMethods.BeginPaint(window, out var paint);
         NativeMethods.EndPaint(window, ref paint); // ULW owns the pixels. Never BitBlt a frame into Explorer's redirected parent.
     }
     public void Dispose() { EndHeightAnimation(); _body.Dispose(); _frame.Dispose(); }
-    private sealed class HeightResources(FenceSurfaceLayout maximum, int border, uint edge, uint body) : IDisposable
+
+    private sealed class HeightResources(FenceSurfaceLayout maximum, int border, double scale, uint edge, uint body) : IDisposable
     {
         public readonly FenceSurfaceLayout Maximum = maximum;
         public readonly int Border = border;
+        public readonly double Scale = scale;
         public readonly uint Edge = edge, Body = body;
-        public int LastBottom = -1;
+        public int LastHeight;
         public readonly nint InnerRegion = NativeMethods.CreateRectRgn(0, 0, 0, 0);
         public void Dispose() { if (InnerRegion != 0) NativeMethods.DeleteObject(InnerRegion); }
     }

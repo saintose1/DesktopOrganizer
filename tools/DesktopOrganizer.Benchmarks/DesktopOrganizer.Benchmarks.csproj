@@ -5,5 +5,8 @@
     <OutputType>Exe</OutputType>
     <ApplicationManifest>../../src/DesktopOrganizer.App/app.manifest</ApplicationManifest>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../src/DesktopOrganizer.App/DesktopOrganizer.App.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/DesktopOrganizer.App/DesktopOrganizer.App.csproj" />
+    <Compile Include="../DesktopOrganizer.Diagnostics/DesktopDiagnostics.cs" Link="DesktopDiagnostics.cs" />
+  </ItemGroup>
 </Project>

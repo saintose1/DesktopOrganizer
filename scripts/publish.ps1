@@ -9,6 +9,12 @@ if (-not $Version) { $Version = ([xml](Get-Content "$root/Directory.Build.props"
 $out = Join-Path $root "artifacts/publish/DesktopOrganizer"
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 
+$hookBuild = Join-Path $root "src/DesktopOrganizer.ShellHook/build.ps1"
+if ((Test-Path $hookBuild) -and ((Test-Path "C:\msys64\ucrt64\bin\g++.exe") -or (Get-Command g++ -ErrorAction SilentlyContinue))) {
+    & $hookBuild
+    if ($LASTEXITCODE -ne 0) { throw "Native ShellHook DLL build failed." }
+}
+
 & $dotnet test "$root/DesktopOrganizer.sln" -c Release
 if ($LASTEXITCODE -ne 0) { throw "Tests failed; nothing published." }
 & $dotnet publish "$root/src/DesktopOrganizer.App/DesktopOrganizer.App.csproj" -c Release -r win-x64 --self-contained true `

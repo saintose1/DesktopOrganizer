@@ -34,17 +34,19 @@ public sealed partial class DesktopIconCoordinator
         if (target.Icons.Any(i => _matched.ContainsKey(i.StableId) && !_recovery.Any(r => FenceIconLayout.IdentityComparer.Equals(r.StableId, i.StableId))))
             throw new InvalidOperationException("Recovery must be armed before animating desktop icons.");
         var proposed = _fences.Select(f => f.Id == target.Id ? target : f).ToArray();
-        var final = IconPlacement.Targets(proposed, _monitors, Metrics, target.Id).Where(t => _matched.ContainsKey(t.StableId)).ToArray();
+        var final = IconPlacement.Targets(proposed, _monitors, Metrics, target.Id, _scrollOffsets).Where(t => _matched.ContainsKey(t.StableId)).ToArray();
         var parked = proposed.Select(f => f.Id == target.Id && !f.IsCollapsed ? f.ToggleCollapsed() : f).ToArray();
         var plan = new FenceIconAnimationPlan(target, snapshot.Icons, final, _monitors, startIsCollapsed,
             IconPlacement.Targets(parked, _monitors, Metrics, target.Id), FenceInteractionGeometry.HeaderHeight * _host.GetScale(target));
         if (plan.Count == 0) return null;
         var shell = await positioner.BeginAnimationAsync(plan.InitialTargets, plan.FinalTargets, _shutdown.Token);
-        return new AnimatedTransition(this, plan, shell);
+        return new AnimatedTransition(this, target.Id, proposed, plan, shell);
     }
     public sealed class AnimatedTransition : IAsyncDisposable
     {
         private readonly DesktopIconCoordinator _owner;
+        private readonly Guid _fenceId;
+        private readonly IReadOnlyList<Fence> _proposed;
         private readonly FenceIconAnimationPlan _plan;
         private readonly IDesktopIconAnimationSession _shell;
         private readonly DesktopIconTarget[] _group, _final;
@@ -57,9 +59,9 @@ public sealed partial class DesktopIconCoordinator
         public double RedrawMilliseconds { get; private set; }
         public double ShellFinishMilliseconds { get; private set; }
         public double IconCommitProgress { get; private set; }
-        internal AnimatedTransition(DesktopIconCoordinator owner, FenceIconAnimationPlan plan, IDesktopIconAnimationSession shell)
+        internal AnimatedTransition(DesktopIconCoordinator owner, Guid fenceId, IReadOnlyList<Fence> proposed, FenceIconAnimationPlan plan, IDesktopIconAnimationSession shell)
         {
-            _owner = owner; _plan = plan; _shell = shell;
+            _owner = owner; _fenceId = fenceId; _proposed = proposed; _plan = plan; _shell = shell;
             _group = new DesktopIconTarget[plan.Count]; _final = new DesktopIconTarget[plan.FinalTargets.Count];
             plan.Fill(1, true, _final);
             _changed = new(plan.FinalTargets.Count);
@@ -68,7 +70,8 @@ public sealed partial class DesktopIconCoordinator
         {
             ObjectDisposedException.ThrowIf(_disposed || _owner._disposed, this);
             if (_parkingFinished) { present(); return; }
-            _plan.Fill(frame.EasedProgress, false, _group, content);
+            var nativeClip = _owner._host.ShellHookAttached;
+            _plan.Fill(frame.EasedProgress, false, _group, content, nativeClipping: nativeClip);
             var finishParking = _plan.CanFinishParking(_group);
             var completes = frame.Progress >= 1 || finishParking;
             // Commit this group's parking slots and finish Shell redraw as soon as the last
@@ -77,7 +80,9 @@ public sealed partial class DesktopIconCoordinator
             // Only items that moved this frame go to Explorer; the final frame re-sends the whole set.
             var changed = AnimationFrameBatch.Select(targets,
                 id => _owner._matched.TryGetValue(id, out var icon) ? icon.Position : null, completes, _changed);
-            if (!changed && !completes) { present(); return; }
+            if (nativeClip)
+                _owner._host.SyncShellHook(_proposed, _owner._matched, animatedHeight: completes ? null : (_fenceId, frame.Height));
+            if (!changed && !completes) { present(); if (nativeClip) _owner._host.FlushDamage(); return; }
             if (changed) _owner._host.SetIconTargets(_changed);
             var started = Stopwatch.GetTimestamp();
             try
@@ -92,6 +97,8 @@ public sealed partial class DesktopIconCoordinator
                     { X = old.Bounds.X + target.Position.X - old.Position.X, Y = old.Bounds.Y + target.Position.Y - old.Position.Y } };
                 }
                 present();
+                if (nativeClip)
+                    _owner._host.SyncShellHook(_proposed, _owner._matched, animatedHeight: completes ? null : (_fenceId, frame.Height));
                 // Redraw was never disabled. Re-enabling it on every frame makes Explorer
                 // repaint twice (Shell completion + our damage). Finish the Shell session
                 // once on the final visible icon frame, before the collapsed header

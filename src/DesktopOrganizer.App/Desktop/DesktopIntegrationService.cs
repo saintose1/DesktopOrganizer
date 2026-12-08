@@ -14,6 +14,7 @@ namespace DesktopOrganizer.App.Desktop;
 
 public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
 {
+    private enum PresentationPhase { Idle, Gesture, Finishing, Transition }
     private readonly Win32DesktopHost _host;
     private readonly FenceBitmapRenderer _renderer;
     private readonly ILogger<DesktopIntegrationService> _logger;
@@ -25,16 +26,16 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private readonly Dictionary<Guid, FenceHoverState> _hoverStates = [];
     private TimeSpan? _scheduledHoverDeadline;
     private static TimeSpan HoverNow => TimeSpan.FromSeconds((double)Stopwatch.GetTimestamp() / Stopwatch.Frequency);
-    private bool HoverBusy => IsPresentingTransition || _finishing || _gestureOriginal is not null ||
+    private bool HoverBusy => _phase != PresentationPhase.Idle ||
         !_interactionAllowed || _host.HasActiveInteraction || _host.HasExplorerGesture || _host.IsLeftButtonDown ||
-        _host.IsExplorerDragging || _host.IsNativeSelection || _icons is { ExplorerPhase: not ExplorerGesturePhase.Idle };
+        _host.IsExplorerDragging || _icons is { ExplorerPhase: not ExplorerGesturePhase.Idle };
     private Fence DisplayFence(Fence fence) => fence.IsCollapsed && _hoverStates.TryGetValue(fence.Id, out var hover) && hover.Expanded
         ? fence.ToggleCollapsed() : fence;
     private Fence ManualFence(Fence fence) => _indices.TryGetValue(fence.Id, out var index) && fence.IsCollapsed != _fences[index].IsCollapsed
         ? fence.ToggleCollapsed() : fence;
     private Fence[] DisplayFences() => _fences.Select(DisplayFence).ToArray();
     private readonly DesktopIconCoordinator? _icons;
-    private readonly Dictionary<Guid, (Fence Fence, FenceSurfaceLayout Layout, double Scale, FenceHit Hover)> _rendered = [];
+    private readonly Dictionary<Guid, (Fence Fence, FenceSurfaceLayout Layout, double Scale, FenceHit Hover, ScrollThumbMetrics? Thumb)> _rendered = [];
     private readonly Dictionary<Guid, int> _indices = [];
     private readonly InteractionPerformance _performance = new();
     private Fence[] _fences = [];
@@ -43,8 +44,9 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private int _gestureIndex;
     private long _lastEditorUpdate;
     private bool _started, _disposed, _reconciling;
-    private bool _interactionAllowed = true, _finishing;
-    public bool IsPresentingTransition { get; private set; }
+    private bool _interactionAllowed = true;
+    private PresentationPhase _phase;
+    public bool IsPresentingTransition => _phase == PresentationPhase.Transition;
     private string? _lastError;
     public DesktopConnection Connection { get; private set; } = new(false, 0, "Desktop discovery pending");
     public event EventHandler? ConnectionChanged;
@@ -53,7 +55,10 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     public void SetInteractionEnabled(bool enabled) { _interactionAllowed = enabled; _host.InteractionEnabled = enabled; if (_icons is not null) _icons.Enabled = enabled; }
     public Fence NormalizeFence(Fence original, Fence proposed) =>
         !proposed.Icons.IsEmpty && (original.Width != proposed.Width || original.Height != proposed.Height)
-        ? FenceIconLayout.Arrange(proposed, _icons?.Metrics ?? IconGridMetrics.Default, _host.GetScale(proposed)) : proposed;
+        ? FenceIconLayout.Arrange(proposed, _icons?.Metrics ?? IconGridMetrics.Default, _host.GetScale(proposed), allowScroll: _host.ShellHookAttached) : proposed;
+    public event Action<Guid>? ConfigureFenceRequested;
+    public event Action? CreateFenceRequested;
+    public event Action<Guid>? DeleteFenceRequested;
 
     public DesktopIntegrationService(Win32DesktopHost host, FenceBitmapRenderer renderer, ILogger<DesktopIntegrationService> logger,
         IDesktopIconService? icons = null, ILogger<DesktopIconCoordinator>? iconLogger = null, IIconRecoveryStore? recoveryStore = null,
@@ -80,11 +85,40 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         _host.Interaction += OnInteraction;
         _host.VisualChanged += OnVisualChanged;
         _host.CollapseRequested += OnCollapseRequested;
+        _host.CaptureStarted += OnCaptureStarted;
+        _host.QuickHideRequested += OnQuickHideRequested;
+        _host.FenceWheelScrolled += OnFenceWheelScrolled;
+        _host.FenceContextActionRequested += OnFenceContextAction;
     }
+    private void OnQuickHideRequested()
+    {
+        if (_disposed || _phase != PresentationPhase.Idle) return;
+        _host.SetQuickHide(!_host.QuickHideActive);
+    }
+    private void OnFenceWheelScrolled(Guid fenceId, int delta)
+    {
+        if (_disposed || _phase != PresentationPhase.Idle || _icons is null || !_indices.TryGetValue(fenceId, out var index)) return;
+        var fence = DisplayFence(_fences[index]);
+        var scale = _rendered.TryGetValue(fenceId, out var state) ? state.Scale : _host.GetScale(fence);
+        _icons.ScrollFence(fenceId, delta, () => RenderFence(fence, _host.GetArea(), scale, live: true));
+    }
+    private void OnFenceContextAction(Guid fenceId, FenceContextAction action)
+    {
+        if (_disposed || !_indices.TryGetValue(fenceId, out var index)) return;
+        var fence = DisplayFence(_fences[index]);
+        switch (action)
+        {
+            case FenceContextAction.ToggleCollapse: OnCollapseRequested(fence); break;
+            case FenceContextAction.Configure: ConfigureFenceRequested?.Invoke(fenceId); break;
+            case FenceContextAction.CreateNew: CreateFenceRequested?.Invoke(); break;
+            case FenceContextAction.Delete: DeleteFenceRequested?.Invoke(fenceId); break;
+        }
+    }
+    private void OnCaptureStarted() { if (!_disposed && !_inputTimer.IsEnabled) _inputTimer.Start(); }
     public void Start()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _started = true; Reconcile(); _timer.Start(); _inputTimer.Start(); _icons?.Start();
+        _started = true; Reconcile(); _timer.Start(); _icons?.Start();
     }
     public void SetFences(IReadOnlyList<Fence> fences)
     {
@@ -106,7 +140,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         StateChangeRequested?.Invoke(this, request);
         return request.Accepted;
     }
-    private void OnTick(object? sender, EventArgs args) { if (!_host.HasActiveInteraction && !_host.HasExplorerGesture && !_host.IsExplorerDragging && !_host.IsNativeSelection) Reconcile(); }
+    private void OnTick(object? sender, EventArgs args) { if (!_host.HasActiveInteraction && !_host.HasExplorerGesture && !_host.IsExplorerDragging) Reconcile(); }
     private void OnPreferencesChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName == nameof(SettingsViewModel.AutoExpandOnHover)) RefreshHoverPointer();
@@ -123,6 +157,13 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     {
         if (_disposed || !_started) return;
         var enabled = _settings?.AutoExpandOnHover == true;
+        var hasCollapsed = false;
+        foreach (var f in _fences) if (!f.IsSearch && f.IsCollapsed) { hasCollapsed = true; break; }
+        if (!hasCollapsed && _hoverStates.Count == 0)
+        {
+            _icons?.UpdateConcealmentHeader(null);
+            return;
+        }
         var now = HoverNow;
         var busy = HoverBusy;
         Guid? collapsedHeader = null;
@@ -138,7 +179,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             if (displayed.IsCollapsed && onHandle) collapsedHeader ??= fence.Id;
             if (!_hoverStates.TryGetValue(fence.Id, out var hover))
             {
-                if (!enabled) continue;
+                if (!enabled || !fence.IsCollapsed) continue;
                 _hoverStates.Add(fence.Id, hover = new());
             }
             hover.Observe(enabled, fence.IsCollapsed, inside, onHandle, busy, now);
@@ -148,9 +189,10 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     }
     private void ScheduleHoverDeadline()
     {
-        var due = _hoverStates.Values.Where(h => h.DueAt is not null).Select(h => h.DueAt!.Value).ToArray();
-        if (due.Length == 0) { _hoverTimer.Stop(); _scheduledHoverDeadline = null; return; }
-        var deadline = due.Min();
+        TimeSpan? earliest = null;
+        foreach (var state in _hoverStates.Values)
+            if (state.DueAt is { } dueAt && (earliest is null || dueAt < earliest.Value)) earliest = dueAt;
+        if (earliest is not { } deadline) { _hoverTimer.Stop(); _scheduledHoverDeadline = null; return; }
         // Raw mouse movement must not continually requeue an already armed deadline.
         if (_hoverTimer.IsEnabled && _scheduledHoverDeadline == deadline) return;
         _hoverTimer.Stop(); _scheduledHoverDeadline = deadline;
@@ -160,7 +202,16 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         _hoverTimer.Interval = delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
         _hoverTimer.Start();
     }
-    private async void OnHoverDeadline(object? sender, EventArgs args)
+    private void RunUiAsync(Task task, string operation)
+    {
+        if (task.IsCompletedSuccessfully) return;
+        _ = task.ContinueWith(faulted =>
+        {
+            if (faulted.Exception is { } error) _logger.LogError(error.GetBaseException(), "Unhandled error in {Operation}", operation);
+        }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+    private void OnHoverDeadline(object? sender, EventArgs args) => RunUiAsync(HandleHoverDeadlineAsync(), nameof(HandleHoverDeadlineAsync));
+    private async Task HandleHoverDeadlineAsync()
     {
         _hoverTimer.Stop(); _scheduledHoverDeadline = null;
         RefreshHoverPointer(); // One deadline verification, not continuous pointer polling.
@@ -173,7 +224,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         var original = DisplayFence(manual);
         var next = expanded && manual.IsCollapsed ? manual.ToggleCollapsed() : manual;
         var previousLease = due.Value.Expanded;
-        IsPresentingTransition = true; _host.InteractionEnabled = false;
+        _phase = PresentationPhase.Transition; _host.InteractionEnabled = false;
         if (_icons is not null) _icons.InteractionActive = true;
         ConnectionChanged?.Invoke(this, EventArgs.Empty);
         try
@@ -198,7 +249,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         finally
         {
             _animatedHeight = null;
-            IsPresentingTransition = false;
+            _phase = PresentationPhase.Idle;
             if (_icons is not null) _icons.InteractionActive = false;
             _host.InteractionEnabled = _interactionAllowed;
             ConnectionChanged?.Invoke(this, EventArgs.Empty);
@@ -208,7 +259,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private void OnIconStatusChanged(object? sender, EventArgs args) => Publish(Connection with { IconStatus = _icons?.Status ?? "" });
     private void OnVisualChanged(Guid id)
     {
-        if (IsPresentingTransition || _finishing || _gestureOriginal is not null || !_indices.TryGetValue(id, out var index) || !_rendered.TryGetValue(id, out var state)) return;
+        if (_phase != PresentationPhase.Idle || !_indices.TryGetValue(id, out var index) || !_rendered.TryGetValue(id, out var state)) return;
         try { RenderFence(DisplayFence(_fences[index]), _host.GetArea(), state.Scale); }
         catch (Exception exception) { _logger.LogWarning(exception, "Desktop hover interrupted"); Reconcile(); }
     }
@@ -217,7 +268,9 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         if (args.Phase == InteractionPhase.Started)
         {
             if (!_indices.TryGetValue(args.Fence.Id, out _gestureIndex)) return;
+            _phase = PresentationPhase.Gesture;
             _gestureOriginal = ManualFence(args.Fence); _preview = _gestureOriginal;
+            if (!_inputTimer.IsEnabled) _inputTimer.Start();
             if (_icons is not null) _icons.InteractionActive = true;
             _gestureScale = _rendered.TryGetValue(args.Fence.Id, out var state) ? state.Scale : _host.GetScale(args.Fence);
             _performance.Begin(args.Hit == FenceHit.Header ? "Drag" : "Resize", _host.RepaintCount, _host.BitmapPresentCount); _lastEditorUpdate = Stopwatch.GetTimestamp();
@@ -236,20 +289,20 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             else { RenderFence(args.Fence, _host.GetArea(), _gestureScale, live: true); _host.FlushDamage(); _performance.Record(start); }
             return;
         }
-        FinishInteraction(args);
+        RunUiAsync(FinishInteractionAsync(args), nameof(FinishInteractionAsync));
     }
     private void OnFramePresented(long requestedAt, double iconTime) => _performance.Record(requestedAt, iconTime);
-    private async void FinishInteraction(FenceInteractionEventArgs args)
+    private async Task FinishInteractionAsync(FenceInteractionEventArgs args)
     {
-        if (_finishing || _gestureOriginal is null) return;
-        _finishing = true; _host.InteractionEnabled = false;
+        if (_phase == PresentationPhase.Finishing || _gestureOriginal is null) return;
+        _phase = PresentationPhase.Finishing; _host.InteractionEnabled = false;
         try
         {
         var original = _gestureOriginal;
         var final = args.Phase == InteractionPhase.Cancelled ? original : _preview ?? args.Fence;
         if (args.Phase == InteractionPhase.Completed && !final.Icons.IsEmpty &&
             (original.Width != final.Width || original.Height != final.Height))
-            final = FenceIconLayout.Arrange(final, _icons?.Metrics ?? IconGridMetrics.Default, _gestureScale);
+            final = FenceIconLayout.Arrange(final, _icons?.Metrics ?? IconGridMetrics.Default, _gestureScale, allowScroll: _host.ShellHookAttached);
         if (_icons is not null && !final.Icons.IsEmpty)
         {
             var displayedFinal = DisplayFence(final);
@@ -276,7 +329,8 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         }
         finally
         {
-            _finishing = false; if (_icons is not null) _icons.InteractionActive = false;
+            _phase = PresentationPhase.Idle; if (_icons is not null) _icons.InteractionActive = false;
+            if (!_host.HasActiveInteraction) _inputTimer.Stop();
             _host.InteractionEnabled = _interactionAllowed;
             // A ViewModel save failure can replace the durable model with the original
             // while callbacks are gated. Restore its icons before resuming observation.
@@ -285,9 +339,10 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             RefreshHoverPointer();
         }
     }
-    private async void OnCollapseRequested(Fence original)
+    private void OnCollapseRequested(Fence original) => RunUiAsync(HandleCollapseRequestedAsync(original), nameof(HandleCollapseRequestedAsync));
+    private async Task HandleCollapseRequestedAsync(Fence original)
     {
-        if (_disposed || !_interactionAllowed || IsPresentingTransition || _gestureOriginal is not null) return;
+        if (_disposed || !_interactionAllowed || _phase != PresentationPhase.Idle) return;
         if (!_indices.TryGetValue(original.Id, out var index)) return;
         if (original.IsSearch)
         {
@@ -299,7 +354,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         hover?.ManualAction();
         var temporaryExpanded = hover?.Expanded == true;
         var started = Stopwatch.GetTimestamp(); long visualCompletedAt = 0;
-        IsPresentingTransition = true; _host.InteractionEnabled = false;
+        _phase = PresentationPhase.Transition; _host.InteractionEnabled = false;
         if (_icons is not null) _icons.InteractionActive = true;
         ConnectionChanged?.Invoke(this, EventArgs.Empty);
         var next = temporaryExpanded ? _fences[index] : original.ToggleCollapsed();
@@ -327,7 +382,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         finally
         {
             _animatedHeight = null;
-            IsPresentingTransition = false; if (_icons is not null) _icons.InteractionActive = false;
+            _phase = PresentationPhase.Idle; if (_icons is not null) _icons.InteractionActive = false;
             _host.InteractionEnabled = _interactionAllowed; ConnectionChanged?.Invoke(this, EventArgs.Empty);
             Reconcile(discover: false);
             RefreshHoverPointer();
@@ -362,7 +417,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
                     (!_rendered.TryGetValue(target.Id, out var rendered) || rendered.Layout != layout))
                     firstGeometryAt = Stopwatch.GetTimestamp();
 #endif
-                _rendered[target.Id] = (target, layout, scale, hover);
+                _rendered[target.Id] = (target, layout, scale, hover, null);
             }
             else { RenderFence(target, area, scale, live: true, visibleHeight: height); _host.FlushDamage(); }
         }
@@ -439,6 +494,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
                 _lastEditorUpdate = Stopwatch.GetTimestamp();
                 Interaction?.Invoke(this, new(_preview, InteractionPhase.Preview));
             }
+            if (!_host.HasActiveInteraction && _preview is null) _inputTimer.Stop();
         }
         catch (Exception exception) { _logger.LogWarning(exception, "Desktop input interrupted"); Reconcile(); }
     }
@@ -456,13 +512,16 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         var layout = FenceSurfaceLayout.Clip(geometry, area, scale);
         if (layout is null) return;
         var hover = _host.GetHover(fence.Id);
-        var state = (fence, layout.Value, scale, hover);
+        var thumb = _host.ShellHookAttached && _icons is not null
+            ? FenceScrollGeometry.Thumb(fence, _icons.GetScrollOffset(fence.Id), _icons.Metrics, scale)
+            : null;
+        var state = (fence, layout.Value, scale, hover, thumb);
         var exists = _rendered.TryGetValue(fence.Id, out var previous);
         if (exists && previous == state) return;
         if (exists && previous.Fence.Name == fence.Name && previous.Fence.X == fence.X && previous.Fence.Y == fence.Y &&
             previous.Fence.Appearance == fence.Appearance &&
             previous.Fence.Width == fence.Width && previous.Fence.Height == fence.Height && previous.Fence.IsCollapsed == fence.IsCollapsed &&
-            previous.Layout == layout.Value && previous.Scale == scale && previous.Hover == hover && _host.Contains(fence.Id))
+            previous.Layout == layout.Value && previous.Scale == scale && previous.Hover == hover && previous.Thumb == thumb && _host.Contains(fence.Id))
         {
             _host.SyncFenceModel(fence); _rendered[fence.Id] = state; return;
         }
@@ -472,12 +531,12 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             previous.Fence.Width != fence.Width || previous.Fence.X - previous.Layout.X != fence.X - layout.Value.X ||
             previous.Fence.Y - previous.Layout.Y != fence.Y - layout.Value.Y ||
             previous.Layout.Width != layout.Value.Width || previous.Scale != scale || previous.Hover != hover;
-        _host.Update(fence, layout.Value, scale, repaint ? _renderer.Render(fence, layout.Value, scale, hover) : null);
+        _host.Update(fence, layout.Value, scale, repaint ? _renderer.Render(fence, layout.Value, scale, hover) : null, thumb);
         _rendered[fence.Id] = state;
     }
     private void Reconcile(bool discover = true)
     {
-        if (_reconciling || _disposed || IsPresentingTransition || _finishing || _gestureOriginal is not null) return;
+        if (_reconciling || _disposed || _phase != PresentationPhase.Idle) return;
         _reconciling = true;
         try
         {
@@ -531,9 +590,12 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         _host.HoverPointerMoved -= OnHoverPointer;
         if (_settings is not null) _settings.PropertyChanged -= OnPreferencesChanged;
         _icons?.Dispose();
-        _reconciling = true; _host.Dispose();
+        _reconciling = true; _host.SetQuickHide(false); _host.Dispose();
         _host.Interaction -= OnInteraction; _host.VisualChanged -= OnVisualChanged;
-        _host.CollapseRequested -= OnCollapseRequested;
+        _host.CollapseRequested -= OnCollapseRequested; _host.CaptureStarted -= OnCaptureStarted;
+        _host.QuickHideRequested -= OnQuickHideRequested;
+        _host.FenceWheelScrolled -= OnFenceWheelScrolled;
+        _host.FenceContextActionRequested -= OnFenceContextAction;
         if (_icons is not null) { _icons.StatusChanged -= OnIconStatusChanged; _icons.FramePresented -= OnFramePresented; _icons.GestureSettled -= RefreshHoverPointer; }
         _disposed = true; _rendered.Clear(); _renderer.Clear();
     }
@@ -542,10 +604,11 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         var started = Stopwatch.GetTimestamp();
         var wasAllowed = _interactionAllowed;
         // Block new Fence gestures, but let an already released Explorer drop finish and persist.
+        _host.SetQuickHide(false);
         _interactionAllowed = false; _host.InteractionEnabled = false;
         try
         {
-            while (_gestureOriginal is not null || _finishing || IsPresentingTransition)
+            while (_phase != PresentationPhase.Idle)
             {
                 if (Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(10))
                     throw new InvalidOperationException(Texts.T("Дождитесь завершения изменения Fence и повторите выход."));
@@ -556,5 +619,14 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             if (_icons is not null) await _icons.PrepareExitAsync();
         }
         catch { SetInteractionEnabled(wasAllowed); throw; }
+    }
+    /// <summary>Best-effort synchronous cleanup for Windows logoff/shutdown, without blocking on the WPF dispatcher.</summary>
+    public void RestoreForSessionEnding()
+    {
+        if (_disposed) return;
+        _host.SetQuickHide(false);
+        _interactionAllowed = false; _host.InteractionEnabled = false;
+        _timer.Stop(); _inputTimer.Stop(); _hoverTimer.Stop();
+        _icons?.RestoreForSessionEnding();
     }
 }

@@ -19,6 +19,14 @@ jobs:
         with:
           global-json-file: global.json
 
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build native ShellHook DLL
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File src/DesktopOrganizer.ShellHook/build.ps1
+
       - name: Restore
         run: dotnet restore DesktopOrganizer.sln
 

@@ -22,9 +22,17 @@ public sealed partial class DesktopIconService
         _worker.Run<IReadOnlyList<string>>(() =>
         {
             if (_concealmentPath is null || ShowsHiddenItems()) return [];
-            var candidates = ids.Distinct(FenceIconLayout.IdentityComparer)
+            var distinct = ids.Distinct(FenceIconLayout.IdentityComparer)
                 .Where(id => { lock (_concealmentLock) return !_concealed.Contains(id); })
-                .Where(id => !_concealmentDenied.Contains(id) && CanConceal(id)).ToArray();
+                .Where(id => !_concealmentDenied.Contains(id)).ToArray();
+            var candidates = distinct.Where(CanConceal).ToArray();
+            if (!_cloudSkippedLogged && distinct.Length != candidates.Length &&
+                distinct.Any(id => !candidates.Contains(id, FenceIconLayout.IdentityComparer) &&
+                    Path.IsPathFullyQualified(id) && IsCloudSyncedPath(id, FileAttributes.Normal, CloudRoots)))
+            {
+                _cloudSkippedLogged = true;
+                _logger.LogInformation("Skipped Hidden attribute for cloud-synced (OneDrive) desktop items; they remain parked");
+            }
             if (candidates.Length == 0) return [];
             SaveConcealment(candidates); // journal first, even if the process stops mid-batch
             var hidden = new List<string>(candidates.Length);
@@ -95,16 +103,49 @@ public sealed partial class DesktopIconService
             return true;
         });
 
+    private static readonly string[] CloudRoots = GetCloudRoots();
+    private const FileAttributes CloudAttributes = (FileAttributes)0x00580000 | FileAttributes.Offline; // PINNED | UNPINNED | RECALL_ON_DATA_ACCESS | Offline
+    private bool _cloudSkippedLogged;
+
     private static bool CanConceal(string id)
     {
         if (string.IsNullOrWhiteSpace(id) || !Path.IsPathFullyQualified(id)) return false; // virtual items stay parked only
         try
         {
             var attributes = File.GetAttributes(id);
-            return (attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0;
+            if ((attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) return false;
+            return !IsCloudSyncedPath(id, attributes, CloudRoots);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         { return false; }
+    }
+    internal static bool IsCloudSyncedPath(string path, FileAttributes attributes, IReadOnlyList<string> cloudRoots)
+    {
+        if ((attributes & CloudAttributes) != 0) return true;
+        if (cloudRoots.Count == 0 || string.IsNullOrWhiteSpace(path)) return false;
+        string normalized;
+        try { normalized = Path.GetFullPath(path); }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        foreach (var root in cloudRoots)
+        {
+            if (normalized.Equals(root, StringComparison.OrdinalIgnoreCase)) return true;
+            if (normalized.Length > root.Length && normalized.StartsWith(root, StringComparison.OrdinalIgnoreCase) &&
+                (normalized[root.Length] == Path.DirectorySeparatorChar || normalized[root.Length] == Path.AltDirectorySeparatorChar))
+                return true;
+        }
+        return false;
+    }
+    private static string[] GetCloudRoots()
+    {
+        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var variable in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
+        {
+            var value = Environment.GetEnvironmentVariable(variable);
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            try { roots.Add(Path.GetFullPath(value).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)); }
+            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { }
+        }
+        return roots.ToArray();
     }
     private static bool ShowsHiddenItems()
     {

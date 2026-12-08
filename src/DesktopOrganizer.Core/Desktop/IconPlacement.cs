@@ -13,19 +13,21 @@ public static class IconPlacement
         return new(Math.Max(int.MinValue + 65536.0, left - 4096.0 - slot * Math.Max(128, metrics.StepX)), top - 4096.0);
     }
 
-    public static DesktopPoint Normal(Fence fence, DesktopIconAssignment assignment) => new(fence.X + assignment.OffsetX, fence.Y + assignment.OffsetY);
+    public static DesktopPoint Normal(Fence fence, DesktopIconAssignment assignment, double scrollOffset = 0) =>
+        new(fence.X + assignment.OffsetX, fence.Y + assignment.OffsetY - scrollOffset);
 
     public static IReadOnlyList<DesktopIconTarget> Targets(IReadOnlyList<Fence> fences, IReadOnlyList<DesktopArea> monitors, IconGridMetrics metrics,
-        Guid? onlyFence = null)
+        Guid? onlyFence = null, IReadOnlyDictionary<Guid, double>? scrollOffsets = null)
     {
         var result = new List<DesktopIconTarget>(); var slot = 0;
         foreach (var fence in fences)
         {
             // Reserve slots while expanded so opening one fence never moves another fence's parked icons.
             if (onlyFence is { } id && fence.Id != id) { slot += fence.Icons.Length; continue; }
+            var scroll = !fence.IsCollapsed && scrollOffsets is not null && scrollOffsets.TryGetValue(fence.Id, out var offset) ? offset : 0;
             foreach (var icon in fence.Icons)
             {
-                result.Add(new(icon.StableId, fence.IsCollapsed ? Parking(monitors, slot, metrics) : Normal(fence, icon)));
+                result.Add(new(icon.StableId, fence.IsCollapsed ? Parking(monitors, slot, metrics) : Normal(fence, icon, scroll)));
                 slot++;
             }
             if (onlyFence.HasValue) break;
@@ -37,12 +39,12 @@ public static class IconPlacement
         .SelectMany(f => f.Icons.Select(i => new DesktopIconTarget(i.StableId, Normal(f, i)))).ToArray();
 
     public static IReadOnlyList<DesktopIconTarget> ChangedFenceTargets(IReadOnlyList<Fence> before, IReadOnlyList<Fence> after,
-        IReadOnlyList<DesktopArea> monitors, IconGridMetrics metrics)
+        IReadOnlyList<DesktopArea> monitors, IconGridMetrics metrics, IReadOnlyDictionary<Guid, double>? scrollOffsets = null)
     {
         var affected = after.Where(f => !before.Any(old => old.Id == f.Id && old.X == f.X && old.Y == f.Y &&
             old.Width == f.Width && old.Height == f.Height && old.IsCollapsed == f.IsCollapsed && old.Icons.SequenceEqual(f.Icons)))
             .SelectMany(f => f.Icons).Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
-        return Targets(after, monitors, metrics).Where(t => affected.Contains(t.StableId)).ToArray();
+        return Targets(after, monitors, metrics, scrollOffsets: scrollOffsets).Where(t => affected.Contains(t.StableId)).ToArray();
     }
     public static IReadOnlyList<DesktopIconTarget> ReturnPositions(IReadOnlyList<Fence> fences) => fences
         .SelectMany(f => f.Icons.Select(i => new DesktopIconTarget(i.StableId, Normal(f, i)))).ToArray();

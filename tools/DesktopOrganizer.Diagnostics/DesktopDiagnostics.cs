@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -11,7 +12,7 @@ public sealed record SurfaceDiagnostic(string Hwnd, string Parent, string Root, 
 public sealed record MouseTargetDiagnostic(int X, int Y, string Hwnd, string ClassName, string ExpectedListView);
 public sealed record DesktopInputDiagnostic(int X, int Y, string Capture, int SelectedIcons, bool LeftButtonDown);
 
-/// <summary>Read-only native inspection for manual verification; no Explorer changes.</summary>
+/// <summary>Read-only native inspection and reversible probes for manual verification; not shipped in production Infrastructure.</summary>
 [SupportedOSPlatform("windows")]
 public static class DesktopDiagnostics
 {
@@ -82,14 +83,76 @@ public static class DesktopDiagnostics
             (int)NativeMethods.SendMessage(handles.IconList, 0x1032, 0, 0), // LVM_GETSELECTEDCOUNT, read only.
             (NativeMethods.GetAsyncKeyState(1) & 0x8000) != 0);
     }
-    /// <summary>Checks only our hook/message-loop lifetime. Null HWNDs force every event to pass through.</summary>
-    public static bool CheckBackgroundMouseRoutingLifetime()
+    /// <summary>Diagnostic of the documented redraw lease only; never moves an item or synthesizes input.</summary>
+    public static Task<IReadOnlyList<string>> ProbeRedrawVisibilityAsync(DesktopHandles handles) =>
+        RunSta(() =>
+        {
+            var info = new NativeMethods.GuiThreadInfo { Size = (uint)Marshal.SizeOf<NativeMethods.GuiThreadInfo>() };
+            var thread = NativeMethods.GetWindowThreadProcessId(handles.IconList, out _);
+            if ((NativeMethods.GetAsyncKeyState(1) & 0x8000) != 0 || !NativeMethods.GetGUIThreadInfo(thread, ref info) || info.Capture != 0)
+                throw new InvalidOperationException("Wait for the actual Explorer gesture to finish before the diagnostic.");
+            using var shell = new ShellFolderView(handles);
+            var states = new List<string>();
+            string State(string label) => label + $": visible={NativeMethods.IsWindowVisible(handles.IconList)}; style=0x{NativeMethods.GetWindowStyle(handles.IconList, -16):X}; ex=0x{NativeMethods.GetWindowStyle(handles.IconList, -20):X}";
+            states.Add(State("Before"));
+            try { Marshal.ThrowExceptionForHR(shell.View.SetRedraw(false)); states.Add(State("SetRedraw(false)")); }
+            finally { Marshal.ThrowExceptionForHR(shell.View.SetRedraw(true)); states.Add(State("SetRedraw(true)")); }
+            return (IReadOnlyList<string>)states;
+        });
+    /// <summary>Checks real Shell selection enumeration; restores the original selected indices in finally.</summary>
+    public static Task<string> ProbeSelectionEnumerationAsync(DesktopHandles handles, DesktopIconService reader) =>
+        RunSta(() =>
+        {
+            using var shell = new ShellFolderView(handles);
+            var count = (int)NativeMethods.SendMessage(handles.IconList, 0x1004, 0, 0);
+            if (count < 6) throw new InvalidOperationException("Six desktop items required for the selection probe.");
+            var original = new List<int>();
+            Marshal.ThrowExceptionForHR(shell.View.GetFocusedItem(out var focus));
+            for (var i = 0; i < count; i++)
+                if ((NativeMethods.SendMessage(handles.IconList, 0x102C, i, 2) & 2) != 0) original.Add(i); // LVM_GETITEMSTATE
+            string Identity(int index)
+            {
+                Marshal.ThrowExceptionForHR(shell.View.Item(index, out var pidl));
+                try { return ShellFolderView.Name(pidl, 0x80028000); }
+                finally { if (pidl != 0) Marshal.FreeCoTaskMem(pidl); }
+            }
+            try
+            {
+                for (var i = 0; i < 4; i++) Marshal.ThrowExceptionForHR(shell.View.SelectItem(i, i == 0 ? 5u : 1u));
+                var actual = Enumerable.Range(0, count).Where(i => (NativeMethods.SendMessage(handles.IconList, 0x102C, i, 2) & 2) != 0).ToArray();
+                var walked = new List<int>();
+                var start = 0;
+                while (shell.View.GetSelectedItem(start, out var index) == 0)
+                {
+                    walked.Add(index); start = index + 1;
+                    if (walked.Count > count) throw new InvalidOperationException("Invalid selected index walk.");
+                }
+                var expected = actual.Select(Identity).ToHashSet(FenceIconLayout.IdentityComparer);
+                var first = reader.ReadAsync().GetAwaiter().GetResult().Icons.Single(i => i.Index == 0);
+                var captured = reader.ReadSelectionAsync(new(first.Bounds.X + first.Bounds.Width / 2, first.Bounds.Y + 10)).GetAwaiter().GetResult();
+                if (!expected.SetEquals(captured.SelectedIds) || captured.InitialPositions.Count != 4 ||
+                    captured.DraggedItemId is null || !expected.Contains(captured.DraggedItemId))
+                    throw new InvalidOperationException("Press snapshot lost selected items, anchor or initial positions.");
+                Marshal.ThrowExceptionForHR(shell.View.SelectItem(-1, 4));
+                var empty = reader.ReadSelectionAsync(new(first.Bounds.X + first.Bounds.Width / 2, first.Bounds.Y + 10)).GetAwaiter().GetResult();
+                if (empty.SelectedIds.Count != 0) throw new InvalidOperationException("Empty selection snapshot was not empty.");
+                return $"Selected indices=[{string.Join(',', actual)}]; old GetSelectedItem walk=[{string.Join(',', walked)}]; press snapshot={captured.SelectedIds.Count}; initial positions={captured.InitialPositions.Count}; empty selection=0; PASS";
+            }
+            finally
+            {
+                Marshal.ThrowExceptionForHR(shell.View.SelectItem(-1, 4));
+                foreach (var index in original) Marshal.ThrowExceptionForHR(shell.View.SelectItem(index, 1));
+                if (focus >= 0) Marshal.ThrowExceptionForHR(shell.View.SelectItem(focus, 0x10));
+            }
+        });
+    private static Task<T> RunSta<T>(Func<T> action)
     {
-        using var route = new ExplorerBackgroundMouse(new(0, 0, 0, 0, 0, 0),
-            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
-        var ready = route.IsAvailable;
-        route.Dispose();
-        return ready && route.IsStopped;
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() => { try { completion.SetResult(action()); } catch (Exception error) { completion.SetException(error); } })
+        { IsBackground = true, Name = "DesktopOrganizer diagnostic STA" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return completion.Task;
     }
     public static MouseTargetDiagnostic MouseTarget(DesktopHandles handles, int x, int y)
     {
@@ -111,18 +174,7 @@ public static class DesktopDiagnostics
         if (frame == 0 || !MouseMessagePoint.TryPack(x, y, out var parameter)) throw new InvalidOperationException("No own Fence to inspect.");
         return (int)NativeMethods.SendMessage(frame, 0x84, 0, parameter); // WM_NCHITTEST is a query; no mouse input is generated.
     }
-    public static IReadOnlyList<DesktopArea> MonitorAreas()
-    {
-        using var dpi = new DesktopDpiScope();
-        var areas = new List<DesktopArea>();
-        if (!NativeMethods.EnumDisplayMonitors(0, 0, (nint monitor, nint dc, ref NativeMethods.Rect bounds, nint parameter) =>
-        {
-            var info = new NativeMethods.MonitorInfo { Size = (uint)Marshal.SizeOf<NativeMethods.MonitorInfo>() };
-            if (NativeMethods.GetMonitorInfo(monitor, ref info)) areas.Add(new(info.Work.Left, info.Work.Top, info.Work.Right - info.Work.Left, info.Work.Bottom - info.Work.Top));
-            return true;
-        }, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
-        return areas;
-    }
+    public static IReadOnlyList<DesktopArea> MonitorAreas() => Win32DesktopHost.EnumerateMonitorAreas();
     public static string IconVisibility(DesktopHandles handles)
     {
         using var view = new ShellFolderView(handles);
@@ -156,33 +208,14 @@ public static class DesktopDiagnostics
             var idle = CompositionState(handles);
             if (((uint)NativeMethods.SendMessage(handles.IconList, 0x1037, 0, 0) & 0x10000) == 0)
                 throw new InvalidOperationException("Idle icon rendering lost double buffering.");
-            var presents = host.BitmapPresentCount;
-            result.Add("Fence idle: " + idle);
-            trace.Begin();
-            host.PrepareNativeSelection();
-            var native = CompositionState(handles);
-            if (native != idle) throw new InvalidOperationException("Native selection changed Explorer composition.");
             if (((uint)NativeMethods.GetWindowStyle(handles.IconList, -20) & NativeMethods.Layered) != 0)
                 throw new InvalidOperationException("Fence added a layered Explorer ListView.");
-            result.Add("Native selection backing: " + native);
-            host.PrepareNativeSelection();
-            if (CompositionState(handles) != native) throw new InvalidOperationException("Repeated marquee begin changed active composition.");
-            host.FinishNativeSelection();
-            if (CompositionState(handles) != idle) throw new InvalidOperationException("Marquee completion did not restore idle composition.");
-            host.FinishNativeSelection();
-            if (CompositionState(handles) != idle || host.BitmapPresentCount != presents)
-                throw new InvalidOperationException("Marquee rebuilt Fence bitmaps or changed state after repeated completion.");
-            if (trace.Snapshot.Any(p => p.Stage.StartsWith("RedrawWindow", StringComparison.Ordinal)))
-                throw new InvalidOperationException("Stable marquee performed an additional composition repaint.");
-            result.Add("Fence restored: " + CompositionState(handles));
-            host.PrepareNativeSelection();
+            result.Add("Fence idle: " + idle);
             host.SetCompositionForProbe(false);
-            host.FinishNativeSelection();
             if (CompositionState(handles) != before)
-                throw new InvalidOperationException("Disabling Fence during selection did not restore Explorer properties.");
+                throw new InvalidOperationException("Disabling Fence composition did not restore Explorer properties.");
             host.SetCompositionForProbe(true);
-            host.PrepareNativeSelection(); // Dispose must also restore an unfinished selection.
-            result.Add("PASS: native transparent/double-buffered ListView; no style/key changes during selection; 0 extra redraws; no Fence bitmap presents; disable during selection; unfinished selection shutdown");
+            result.Add("PASS: native transparent/double-buffered ListView; no layered Explorer window; disable/shutdown restores original properties");
         }
         if (CompositionState(handles) != before) throw new InvalidOperationException("Explorer properties were not restored.");
         result.Add("Shutdown restored: " + before);

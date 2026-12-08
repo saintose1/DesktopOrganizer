@@ -18,9 +18,7 @@ internal sealed class ExplorerIconLayer : IDisposable
     private readonly string? _recoveryPath;
     private readonly ExplorerInteractionTrace? _trace;
     private State? _original;
-    private bool _nativeSelection;
     private bool _fenceCompositionEnabled;
-    public bool NativeSelection => _nativeSelection;
     private sealed record State(long Window, uint ExplorerPid, uint Extended, uint ListStyles, uint Background, uint TextBackground,
         bool RegionCaptured = false, byte[]? WindowRegion = null);
     public ExplorerIconLayer(DesktopHandles handles, DesktopDiscovery discovery, ILogger logger, string? recoveryPath, bool enabled = true, ExplorerInteractionTrace? trace = null)
@@ -47,7 +45,6 @@ internal sealed class ExplorerIconLayer : IDisposable
     public void SetEnabled(bool enabled)
     {
         if (enabled == _fenceCompositionEnabled || _original is null) return;
-        if (_nativeSelection) { _fenceCompositionEnabled = enabled; return; }
         try
         {
             if (enabled) { if (ApplyFenceComposition()) Redraw(parent: true); }
@@ -64,7 +61,7 @@ internal sealed class ExplorerIconLayer : IDisposable
     }
     public void EnsureComposition()
     {
-        if (!_fenceCompositionEnabled || _nativeSelection || _original is null) return;
+        if (!_fenceCompositionEnabled || _original is null) return;
         if (!_discovery.Validate(_handles)) throw new InvalidOperationException("Desktop composition lease lost its Explorer host.");
         if (!EnsureFenceProperties(_handles.IconList)) return;
         Redraw(parent: true);
@@ -94,19 +91,6 @@ internal sealed class ExplorerIconLayer : IDisposable
         NativeMethods.SendMessage(list, 0x1036, (nint)Mask, (nint)NativeTransparentBuffer);
         NativeMethods.SendMessage(list, 0x1001, 0, -1);
         NativeMethods.SendMessage(list, 0x1026, 0, -1);
-    }
-    public void BeginNativeSelection()
-    {
-        if (!_fenceCompositionEnabled || _nativeSelection || _original is null || !_discovery.Validate(_handles)) return;
-        _nativeSelection = true;
-        _trace?.Mark("Composition.native.selection.begin");
-    }
-    public void EndNativeSelection()
-    {
-        if (!_nativeSelection || _original is null) return;
-        _nativeSelection = false;
-        _trace?.Mark("Composition.native.selection.end");
-        if (!_fenceCompositionEnabled && _discovery.Validate(_handles)) Restore(_original, parentRepaint: false);
     }
     private void Save(State state)
     {

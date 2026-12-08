@@ -37,15 +37,10 @@ internal static class Program
         }
         if (args.Length == 1 && args[0] == "--selection-enumeration")
         {
+            var handles = new DesktopDiscovery(NullLogger<DesktopDiscovery>.Instance).Find() ?? throw new InvalidOperationException("No desktop.");
             using var reader = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
-            Console.WriteLine(reader.ProbeSelectionEnumerationAsync().GetAwaiter().GetResult());
+            Console.WriteLine(DesktopDiagnostics.ProbeSelectionEnumerationAsync(handles, reader).GetAwaiter().GetResult());
             return 0;
-        }
-        if (args.Length == 1 && args[0] == "--input-routing-lifecycle")
-        {
-            var ready = DesktopDiagnostics.CheckBackgroundMouseRoutingLifetime();
-            Console.WriteLine(ready ? "PASS: native mouse hook/message-loop created and disposed; all input passed through. No Explorer gestures tested." : "FAIL: input routing could not start.");
-            return ready ? 0 : 1;
         }
         if (args.Length == 1 && args[0] == "--icons-smoke") return DesktopSmoke.Run();
         if (args.Length == 1 && args[0] == "--explorer-stability-smoke") return ExplorerStabilitySmoke.Run();

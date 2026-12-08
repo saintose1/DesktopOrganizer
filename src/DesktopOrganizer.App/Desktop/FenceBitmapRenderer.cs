@@ -52,6 +52,8 @@ public sealed class FenceBitmapRenderer
         {
             // Keep native header input even at 0% opacity; alpha 1/255 is visually negligible.
             var opacity = Math.Max(100.0 / 255, appearance.HeaderOpacity);
+            var radius = Math.Clamp(Math.Round(10 * scale), 4, Math.Max(4, Math.Min(layout.Width, layout.Height) / 2.0));
+            drawing.PushClip(new RectangleGeometry(new Rect(0, 0, layout.Width, fence.IsCollapsed ? height : height + radius), radius, radius));
             drawing.DrawRectangle(Brush(appearance.HeaderColor, opacity, hover == FenceHit.Header ? (byte)15 : (byte)0), null,
                 new Rect(0, 0, layout.Width, height));
             var headerY = Math.Clamp(fence.Y - layout.Y, -height, 0);
@@ -60,9 +62,9 @@ public sealed class FenceBitmapRenderer
                 var x = fence.X + action.X - layout.X;
                 if (x < -action.Width || x > layout.Width) continue;
                 drawing.DrawRoundedRectangle(Brush(appearance.HeaderColor, opacity, hover == FenceHit.Collapse ? (byte)45 : (byte)22), null,
-                    new Rect(x, headerY + action.Y, action.Width, action.Height), 3, 3);
+                    new Rect(x, headerY + action.Y, action.Width, action.Height), 5 * scale, 5 * scale);
                 var center = new Point(x + action.Width / 2, headerY + header.Height / 2);
-                var pen = new Pen(Brush(appearance.TextColor), 1.5 * scale);
+                var pen = new Pen(Brush(appearance.TextColor), 1.5 * scale) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
                 if (fence.IsSearch)
                 {
                     drawing.DrawEllipse(null, pen, new(center.X - 2 * scale, center.Y - 2 * scale), 4 * scale, 4 * scale);
@@ -76,6 +78,7 @@ public sealed class FenceBitmapRenderer
             var titleX = fence.X - layout.X + 12 * scale;
             drawing.PushClip(new RectangleGeometry(new Rect(titleX, headerY, header.TitleWidth, header.Height)));
             drawing.DrawText(text, new(titleX, headerY + Math.Max(0, (header.Height - text.Height) / 2)));
+            drawing.Pop();
             drawing.Pop();
         }
         entry.Bitmap.Render(entry.Visual);

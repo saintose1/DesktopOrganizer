@@ -29,7 +29,8 @@ public static class DependencyInjection
         services.AddSingleton<IIconRecoveryStore>(p => new JsonIconRecoveryStore(storageDirectory, p.GetRequiredService<ILogger<JsonIconRecoveryStore>>()));
         services.AddSingleton(p => new Win32DesktopHost(p.GetRequiredService<DesktopDiscovery>(),
             p.GetRequiredService<ILogger<Win32DesktopHost>>(), Path.Combine(storageDirectory, "desktop-presentation.json"),
-            interactionTrace: p.GetRequiredService<ExplorerInteractionTrace>()));
+            interactionTrace: p.GetRequiredService<ExplorerInteractionTrace>(),
+            shellHookLogger: p.GetRequiredService<ILogger<ShellHookBridge>>()));
         services.AddSingleton<DesktopOrganizer.Core.Desktop.IDesktopIconService>(p => new DesktopIconService(
             p.GetRequiredService<ILogger<DesktopIconService>>(), p.GetRequiredService<ILogger<DesktopDiscovery>>(),
             p.GetRequiredService<ExplorerInteractionTrace>(), Path.Combine(storageDirectory, HiddenItemsRecovery.JournalName)));

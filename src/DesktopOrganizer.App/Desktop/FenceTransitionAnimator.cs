@@ -24,7 +24,7 @@ public sealed class FenceTransitionAnimator(ICompositionFrameClock? clock = null
             throw new ArgumentException("Invalid animation geometry or duration.");
         if (seconds == 0 || Math.Abs(from - to) < 0.5) { LastMetrics = default; return present(new(1, 1, to)); }
         var run = new Run(from, to, seconds, present);
-        run.FrameAction = () => OnFrame(run);
+        run.FrameAction = () => _ = OnFrameAsync(run);
         _active = run;
         try
         {
@@ -47,7 +47,7 @@ public sealed class FenceTransitionAnimator(ICompositionFrameClock? clock = null
         { if (countCoalesced) Interlocked.Increment(ref run.Coalesced); return; }
         _dispatcher.BeginInvoke(DispatcherPriority.Render, run.FrameAction);
     }
-    private async void OnFrame(Run run)
+    private async Task OnFrameAsync(Run run)
     {
         if (_active != run || IsDisposed) return;
         run.Executing = true;

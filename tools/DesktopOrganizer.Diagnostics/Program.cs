@@ -63,10 +63,25 @@ if (args.Length == 2 && args[0] == "--recover-desktop")
     Console.WriteLine($"Returned {targets.Length} parked icons to recorded return positions; visible desktop items unchanged.");
     return 0;
 }
+if (args.Length == 1 && args[0] == "--shell-hook-probe")
+{
+    using var bridge = new ShellHookBridge(NullLogger<ShellHookBridge>.Instance);
+    var ok = bridge.TryAttach(desktop);
+    Console.WriteLine($"Attach={ok}; IsAttached={bridge.IsAttached}; SharedStateBytes={ShellHookBridge.SharedStateByteSize}");
+    if (!ok) return 1;
+    bridge.RequestRepaint();
+    await Task.Delay(250);
+    var t1 = bridge.ReadTelemetry();
+    Console.WriteLine($"After repaint: {t1}");
+    bridge.Detach();
+    await Task.Delay(150);
+    var t2 = bridge.ReadTelemetry();
+    Console.WriteLine($"After detach: Attached={t2.Attached}");
+    return t1.Attached && t1.CustomDrawItemPre > 0 && !t2.Attached ? 0 : 1;
+}
 if (args.Length == 1 && args[0] == "--redraw-visibility")
 {
-    using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
-    foreach (var state in await icons.ProbeRedrawVisibilityAsync()) Console.WriteLine(state);
+    foreach (var state in await DesktopDiagnostics.ProbeRedrawVisibilityAsync(desktop)) Console.WriteLine(state);
     return 0;
 }
 if (args.Length == 1 && args[0] == "--composition-lease")

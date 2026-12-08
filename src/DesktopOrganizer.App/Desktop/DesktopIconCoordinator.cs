@@ -33,16 +33,22 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     private HashSet<string> _previousMissing = new(FenceIconLayout.IdentityComparer);
     private readonly Dictionary<string, string> _renames = new(FenceIconLayout.IdentityComparer);
     private readonly HashSet<string> _removed = new(FenceIconLayout.IdentityComparer);
+    private readonly Dictionary<Guid, double> _scrollOffsets = [];
     private IReadOnlyList<DesktopArea> _monitors = [];
+    private enum CoordinatorState { Idle, Observing, ApplyingLayout, Moving, Stopping }
     private MoveBatch? _pending;
-    private bool _reading, _moving, _initialized, _disposed, _applyingDrop, _positioningAvailable, _requested, _recoveryLoaded;
+    private CoordinatorState _state;
+    private bool _initialized, _disposed, _positioningAvailable, _requested, _recoveryLoaded;
     private DispatcherOperation? _scheduled;
     private long _revision;
     private readonly ExplorerGesture _explorerGesture = new();
     private Task? _selectionRead;
     private CancellationTokenSource? _observationRead;
     private bool _layoutDeferred;
-    private bool _stopping;
+    private bool IsObserving => _state is CoordinatorState.Observing or CoordinatorState.ApplyingLayout;
+    private bool IsApplyingLayout => _state == CoordinatorState.ApplyingLayout;
+    private bool IsMoving => _state == CoordinatorState.Moving;
+    private bool IsStopping => _state == CoordinatorState.Stopping;
     public ExplorerGesturePhase ExplorerPhase => _explorerGesture.Phase;
     private TaskCompletionSource? _idle;
     public event Action<long, double>? FramePresented;
@@ -98,8 +104,10 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             pair.First.Width == pair.Second.Width && pair.First.Height == pair.Second.Height &&
             pair.First.IsCollapsed == pair.Second.IsCollapsed && pair.First.Icons.SequenceEqual(pair.Second.Icons));
         _fences = fences; _revision++;
+        ClampScrollOffsets();
+        SyncShellHook();
         if (presentationOnly) return;
-        if (_initialized && _positioningAvailable && !_applyingDrop && !InteractionActive && !_host.HasActiveInteraction)
+        if (_initialized && _positioningAvailable && !IsApplyingLayout && !InteractionActive && !_host.HasActiveInteraction)
         {
             if (ExplorerBusy()) _layoutDeferred = true;
             else QueueAll();
@@ -107,7 +115,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     }
     private void OnExplorerPointer(ExplorerPointerEvent input)
     {
-        if (_disposed || _stopping) return;
+        if (_disposed || IsStopping) return;
         if (input.Phase == ExplorerPointerPhase.Pressed)
         {
             _observationRead?.Cancel(); // Do not make the real gesture wait behind a full idle inventory read.
@@ -152,7 +160,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     }
     private void OnExplorerChanged()
     {
-        if (_disposed || _moving || _applyingDrop || InteractionActive || _host.HasActiveInteraction) return;
+        if (_disposed || IsMoving || IsApplyingLayout || InteractionActive || _host.HasActiveInteraction) return;
         if (ExplorerBusy()) { _releaseTimer.Start(); return; }
         // Explorer's capture end follows its native drop (and its reflow of parked items):
         // re-park immediately instead of waiting for the next release timer tick.
@@ -181,27 +189,35 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     }
     private void RequestObservation(DispatcherPriority priority = DispatcherPriority.Background)
     {
-        if (_disposed || _stopping) return;
+        if (_disposed || IsStopping) return;
         _requested = true;
-        if (_reading || _moving) return;
+        if (_state != CoordinatorState.Idle) return;
         if (_scheduled is { } pending)
         {
             if (pending.Priority < priority) pending.Priority = priority;
             return;
         }
-        _scheduled = _dispatcher.BeginInvoke(priority, new Action(() => { _scheduled = null; OnTick(this, EventArgs.Empty); }));
+        _scheduled = _dispatcher.BeginInvoke(priority, new Action(() => { _scheduled = null; RunObserved(ObserveAsync(), nameof(ObserveAsync)); }));
     }
-    private async void OnTick(object? sender, EventArgs args)
+    private void RunObserved(Task task, string operation)
     {
-        if (_disposed || _stopping || _reading || _moving || InteractionActive || _host.HasActiveInteraction) return;
+        if (task.IsCompletedSuccessfully) return;
+        _ = task.ContinueWith(faulted =>
+        {
+            if (faulted.Exception is { } error) _logger.LogError(error.GetBaseException(), "Unhandled error in {Operation}", operation);
+        }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+    private void OnTick(object? sender, EventArgs args) => RunObserved(ObserveAsync(), nameof(ObserveAsync));
+    private async Task ObserveAsync()
+    {
+        if (_disposed || _state != CoordinatorState.Idle || InteractionActive || _host.HasActiveInteraction) return;
         if (ExplorerBusy()) { _releaseTimer.Start(); return; }
-        _reading = true; _requested = false;
+        _state = CoordinatorState.Observing; _requested = false;
         var sequence = _explorerGesture.Sequence;
         try
         {
             if (_selectionRead is not null) await _selectionRead;
             if (Busy() || _explorerGesture.Sequence != sequence) { RequestObservation(DispatcherPriority.Input); return; }
-            _host.FinishNativeSelection();
             if (_initialized && _positioningAvailable && Enabled && _host.PresentationConnected &&
                 _explorerGesture.Drop is { DesktopTarget: true } drop &&
                 (DropAffectsFence(drop) || _fences.Any(f => f.IsCollapsed && !f.Icons.IsEmpty)))
@@ -256,8 +272,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         finally
         {
             _observationRead?.Dispose(); _observationRead = null;
-            _reading = false;
-            if (_pending is not null && !_moving && !_disposed) MoveLatest();
+            if (_state != CoordinatorState.Stopping) _state = CoordinatorState.Idle;
+            if (_pending is not null && _state == CoordinatorState.Idle && !_disposed) RunObserved(MoveLatestAsync(), nameof(MoveLatestAsync));
             else if (_retryDropRepair)
             {
                 // A failed drop repair leaves Explorer's reflowed items visible; re-observe now (the ordinary
@@ -294,7 +310,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         var monitors = _monitors.ToArray(); var renames = new Dictionary<string, string>(_renames, FenceIconLayout.IdentityComparer);
         IReadOnlyList<Fence> changed = FenceIconLayout.ReconcileMembership(source, snapshot, confirmed, renames, f => scales[f.Id]);
         if (SameState(source, changed)) return;
-        _applyingDrop = true;
+        _state = CoordinatorState.ApplyingLayout;
         try
         {
             var positioned = await _transaction.ApplyPlannedAsync(final =>
@@ -316,7 +332,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             _logger.LogInformation("Explorer membership reconciled: ConfirmedMissing={Missing}; RenamePairs={Renamed}; Assigned={Assigned}",
                 confirmed.Count, renames.Count, assigned.Count);
         }
-        finally { _applyingDrop = false; }
+        finally { if (_state == CoordinatorState.ApplyingLayout) _state = CoordinatorState.Observing; }
     }
     private bool ExplorerPositioningBusy() => _host.HasExplorerGesture ||
         _explorerGesture.BlocksFencePresentation(InteractionActive || _host.HasActiveInteraction, _host.IsExplorerDragging);
@@ -329,10 +345,56 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         GestureSettled?.Invoke();
     }
     private static string IdentityHash(string identity) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity.ToUpperInvariant())))[..12];
+    public double GetScrollOffset(Guid fenceId) => _scrollOffsets.TryGetValue(fenceId, out var offset) ? offset : 0;
+    public bool ScrollFence(Guid fenceId, int wheelDelta, Action? present = null)
+    {
+        if (_disposed || !_host.ShellHookAttached || !_initialized || !_positioningAvailable || !Enabled) return false;
+        var fence = _fences.FirstOrDefault(f => f.Id == fenceId);
+        if (fence is null || fence.IsCollapsed || fence.IsSearch || fence.Icons.IsEmpty) return false;
+        var scale = _host.GetScale(fence);
+        var current = GetScrollOffset(fenceId);
+        var next = FenceScrollGeometry.ApplyWheel(current, wheelDelta, fence, Metrics, scale);
+        if (Math.Abs(next - current) < 0.5) return false;
+        if (next <= 0.5) _scrollOffsets.Remove(fenceId); else _scrollOffsets[fenceId] = next;
+        var batch = new MoveBatch(fence.Icons.Length) { Present = present };
+        foreach (var assignment in fence.Icons)
+        {
+            if (!_matched.ContainsKey(assignment.StableId)) continue;
+            batch.Add(new(assignment.StableId, IconPlacement.Normal(fence, assignment, next)));
+        }
+        SyncShellHook();
+        Enqueue(batch);
+        return true;
+    }
+    private void ClampScrollOffsets()
+    {
+        if (_scrollOffsets.Count == 0) return;
+        foreach (var id in _scrollOffsets.Keys.ToArray())
+        {
+            var fence = _fences.FirstOrDefault(f => f.Id == id);
+            if (fence is null || fence.IsCollapsed || !_host.ShellHookAttached) { _scrollOffsets.Remove(id); continue; }
+            var clamped = FenceScrollGeometry.Clamp(_scrollOffsets[id], fence, Metrics, _host.GetScale(fence));
+            if (clamped <= 0.5) _scrollOffsets.Remove(id); else _scrollOffsets[id] = clamped;
+        }
+    }
+    internal void SyncShellHook((Guid Id, double Height)? animatedHeight = null, bool repaint = false)
+    {
+        if (!_host.ShellHookAttached) return;
+        HashSet<Guid>? scrollable = null;
+        foreach (var fence in _fences)
+        {
+            if (fence.IsCollapsed || fence.IsSearch || fence.Icons.IsEmpty) continue;
+            if (FenceScrollGeometry.MaxOffset(fence, Metrics, _host.GetScale(fence)) > 1)
+                (scrollable ??= []).Add(fence.Id);
+        }
+        _host.SyncShellHook(_fences, _matched, animatedHeight, scrollable, repaint);
+    }
     private void ApplySnapshot(DesktopIconSnapshot snapshot)
     {
         _matched = FenceIconLayout.Match(snapshot.Icons);
         _host.SetIcons(_matched); _host.EnsureStacking();
+        ClampScrollOffsets();
+        SyncShellHook();
     }
     public void Preview(Fence fence, bool resize, double scale, Action? present = null)
     {
@@ -340,13 +402,14 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         if (!_initialized || !Enabled || !_positioningAvailable || fence.Icons.IsEmpty)
         { present?.Invoke(); _host.FlushDamage(); return; }
         if (fence.IsCollapsed) { present?.Invoke(); _host.FlushDamage(); return; }
+        var scroll = _host.ShellHookAttached ? FenceScrollGeometry.Clamp(GetScrollOffset(fence.Id), fence, Metrics, scale) : 0;
         var batch = new MoveBatch(fence.Icons.Length) { Present = present };
         for (var i = 0; i < fence.Icons.Length; i++)
         {
             var assignment = fence.Icons[i];
             if (!_matched.ContainsKey(assignment.StableId)) continue;
             var offset = resize ? FenceIconLayout.GridOffset(i, fence.Width, Metrics, scale) : new DesktopPoint(assignment.OffsetX, assignment.OffsetY);
-            batch.Add(new(assignment.StableId, new(fence.X + offset.X, fence.Y + offset.Y)));
+            batch.Add(new(assignment.StableId, new(fence.X + offset.X, fence.Y + offset.Y - scroll)));
         }
         Enqueue(batch);
     }
@@ -366,10 +429,11 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         if (fence.IsCollapsed && fence.Icons.Any(i => !_recovery.Any(r => FenceIconLayout.IdentityComparer.Equals(r.StableId, i.StableId))))
             throw new InvalidOperationException("Icon recovery must be armed before collapse.");
         var proposed = _fences.Select(f => f.Id == fence.Id ? fence : f).ToArray();
-        var targets = IconPlacement.Targets(proposed, _monitors, Metrics, fence.Id).Where(t => _matched.ContainsKey(t.StableId)).ToArray();
+        var targets = IconPlacement.Targets(proposed, _monitors, Metrics, fence.Id, _scrollOffsets).Where(t => _matched.ContainsKey(t.StableId)).ToArray();
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var batch = new MoveBatch(Math.Max(1, targets.Length)) { Present = present, Completion = completion };
         foreach (var target in targets) batch.Add(target);
+        if (_host.ShellHookAttached) _host.SyncShellHook(proposed, _matched, repaint: false);
         Enqueue(batch); await completion.Task;
         RequestObservation(); // settles the Hidden attribute layer for the new state
     }
@@ -384,7 +448,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         var present = FenceIconLayout.Match(snapshot.Icons);
         // Only this group's items that Explorer currently shows: items of other groups (or this one) may be
         // hidden by the attribute layer meanwhile, which is not a failed transition.
-        var targets = IconPlacement.Targets(proposed, _monitors, Metrics, fence.Id).Where(t => present.ContainsKey(t.StableId)).ToArray();
+        var targets = IconPlacement.Targets(proposed, _monitors, Metrics, fence.Id, _scrollOffsets).Where(t => present.ContainsKey(t.StableId)).ToArray();
         if (IconPlacement.AtTargets(snapshot, targets)) return;
         // Items that Explorer re-added late (after a reveal) are placed once; only a second miss rolls the
         // transition back. Rolling back for a lagging item looked like "opens and closes again" on hover.
@@ -400,7 +464,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         try
         {
             LoadRecovery(); _monitors = _host.GetMonitorAreas();
-            var targets = IconPlacement.Targets(_fences, _monitors, Metrics);
+            var targets = IconPlacement.Targets(_fences, _monitors, Metrics, scrollOffsets: _scrollOffsets);
             var ids = targets.Select(t => t.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
             var orphaned = _recovery.Where(t => !ids.Contains(t.StableId)).ToArray();
             var batch = new MoveBatch(Math.Max(1, targets.Count + orphaned.Length)) { Recovery = IconPlacement.ReturnPositions(_fences), Verified = true };
@@ -433,11 +497,12 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         if (batch.Count == 0 && !batch.Verified) { batch.Present?.Invoke(); _host.FlushDamage(); LastPresentationAt = Stopwatch.GetTimestamp(); batch.Completion?.TrySetResult(); batch.Dispose(); return; }
         if (_idle is null || _idle.Task.IsCompleted) _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending?.Completion?.TrySetCanceled(); _pending?.Dispose(); _pending = batch;
-        if (!_moving && !_reading) MoveLatest();
+        if (_state == CoordinatorState.Idle) RunObserved(MoveLatestAsync(), nameof(MoveLatestAsync));
     }
-    private async void MoveLatest()
+    private async Task MoveLatestAsync()
     {
-        _moving = true;
+        if (_state != CoordinatorState.Idle) return;
+        _state = CoordinatorState.Moving;
         try
         {
             while (_pending is not null && !_disposed)
@@ -467,6 +532,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                             _matched[target.StableId] = updated;
                         }
                         _host.EnsureStacking();
+                        SyncShellHook();
                     }
                     _host.ReconcileExplorerPresentation();
                     var iconTime = Stopwatch.GetElapsedTime(positionStart).TotalMilliseconds;
@@ -488,7 +554,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             _idle?.TrySetException(exception); _pending?.Completion?.TrySetException(exception);
             _pending?.Dispose(); _pending = null; _initialized = false;
         }
-        finally { _moving = false; if (_pending is null) _idle?.TrySetResult(); if (_requested) RequestObservation(); }
+        finally { if (_state == CoordinatorState.Moving) _state = CoordinatorState.Idle; if (_pending is null) _idle?.TrySetResult(); if (_requested) RequestObservation(); }
     }
     private static bool SameState(IReadOnlyList<Fence> left, IReadOnlyList<Fence> right)
     {
@@ -505,13 +571,13 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     public async Task PrepareExitAsync()
     {
         var started = Stopwatch.GetTimestamp();
-        while (_reading || _moving || _pending is not null || _scheduled is not null || ExplorerBusy())
+        while (_state != CoordinatorState.Idle || _pending is not null || _scheduled is not null || ExplorerBusy())
         {
             if (Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(10))
                 throw new InvalidOperationException(Texts.T("Дождитесь завершения перемещения значков и повторите выход."));
             await Task.Delay(20);
         }
-        _stopping = true; _timer.Stop(); _releaseTimer.Stop();
+        _state = CoordinatorState.Stopping; _timer.Stop(); _releaseTimer.Stop();
         try
         {
             LoadRecovery();
@@ -542,9 +608,42 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         }
         catch
         {
-            _stopping = false; _timer.Start(); RequestObservation();
+            _state = CoordinatorState.Idle; _timer.Start(); RequestObservation();
             throw;
         }
+    }
+    /// <summary>
+    /// Bounded synchronous cleanup for WM_ENDSESSION. Runs Shell work off the WPF Dispatcher (on the dedicated STA worker)
+    /// so it never deadlocks; keeps the recovery journal if Explorer is already unavailable.
+    /// </summary>
+    public void RestoreForSessionEnding()
+    {
+        if (_disposed || IsStopping) return;
+        _state = CoordinatorState.Stopping;
+        _timer.Stop(); _releaseTimer.Stop(); _followUp.Stop();
+        _observationRead?.Cancel();
+        try
+        {
+            LoadRecovery();
+            var returns = _recovery.Concat(IconPlacement.ReturnPositions(_fences))
+                .GroupBy(t => t.StableId, FenceIconLayout.IdentityComparer).Select(g => g.Last()).ToArray();
+            if (returns.Length == 0) return;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+            var readTask = _icons.ReadAsync(timeout.Token);
+            if (!readTask.Wait(TimeSpan.FromMilliseconds(750))) return;
+            var snapshot = readTask.Result;
+            if (!snapshot.Connected || !snapshot.CanPosition || snapshot.Error is not null) return;
+            var presentIds = snapshot.Icons.Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
+            var targets = FenceIconLayout.ChangedTargets(returns.Where(t => presentIds.Contains(t.StableId)).ToArray(), snapshot.Icons);
+            if (targets.Count != 0)
+            {
+                var moveTask = _icons.PositionAsync(targets, timeout.Token);
+                if (!moveTask.Wait(TimeSpan.FromMilliseconds(750))) return;
+            }
+            WriteRecovery([]);
+            _logger.LogInformation("Session ending restored {Count} parked desktop icon positions", targets.Count);
+        }
+        catch (Exception error) { _logger.LogWarning(error, "Session ending could not restore parked icons; recovery journal retained"); }
     }
     public void Dispose()
     {

@@ -1,0 +1,264 @@
+using System.Runtime.InteropServices;
+using DesktopOrganizer.Core.Desktop;
+using DesktopOrganizer.Core.Models;
+using DesktopOrganizer.Infrastructure.Interop;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DesktopOrganizer.Tests;
+
+public sealed class ShellHookTests
+{
+    [Fact]
+    public void SharedMemoryStructMatchesNativeCppAbiSize()
+    {
+        Assert.Equal(3656, ShellHookBridge.SharedStateByteSize);
+        Assert.Equal(24, Marshal.SizeOf<FenceClipDescriptor>());
+    }
+
+    [Fact]
+    public void ScrollGeometryComputesOverflowWheelStepAndThumb()
+    {
+        var metrics = new IconGridMetrics(100, 110, 90, 100, -10, -2);
+        var icons = Enumerable.Range(0, 12).Select(i => new DesktopIconAssignment("id:" + i, "Item " + i, 0, 0)).ToArray();
+        var compact = FenceIconLayout.Arrange(new Fence(Guid.NewGuid(), "Apps", 100, 100, 350, 220, icons: icons), metrics, 1, allowScroll: true);
+
+        Assert.Equal(220, compact.Height); // allowScroll preserves compact user height
+        var max = FenceScrollGeometry.MaxOffset(compact, metrics, 1);
+        Assert.True(max > 100);
+
+        var down = FenceScrollGeometry.ApplyWheel(0, -120, compact, metrics, 1);
+        Assert.InRange(down, 30, max);
+        var backUp = FenceScrollGeometry.ApplyWheel(down, 120, compact, metrics, 1);
+        Assert.Equal(0, backUp, 3);
+
+        var thumbTop = FenceScrollGeometry.Thumb(compact, 0, metrics, 1);
+        var thumbBottom = FenceScrollGeometry.Thumb(compact, max, metrics, 1);
+        Assert.NotNull(thumbTop);
+        Assert.NotNull(thumbBottom);
+        Assert.Equal(0, thumbTop.Value.TopFraction, 3);
+        Assert.True(thumbBottom.Value.TopFraction > 0.2);
+        Assert.InRange(thumbBottom.Value.TopFraction + thumbBottom.Value.HeightFraction, 0.99, 1.01);
+    }
+
+    [Fact]
+    public void NativeClippingKeepsPartiallyVisibleIconsSmoothlyInterpolated()
+    {
+        var monitors = new[] { new DesktopArea(0, 0, 1920, 1080) };
+        var assignment = new DesktopIconAssignment("shell:0", "Icon 0", 40, 68);
+        var fence = new Fence(Guid.NewGuid(), "Smooth", 100, 100, 300, 260, false, [assignment]);
+        var normal = IconPlacement.Normal(fence, assignment);
+        var icon = new DesktopIcon(0, assignment.StableId, assignment.DisplayName, normal, normal, new(normal.X - 30, normal.Y - 2, 100, 80));
+        var parked = IconPlacement.Targets([fence.ToggleCollapsed()], monitors, IconGridMetrics.Default);
+        var plan = new FenceIconAnimationPlan(fence.ToggleCollapsed(), [icon], parked, monitors, false, parked, 36);
+
+        // Viewport clips the bottom half of the icon: without native clipping it parks, with native clipping it stays smooth!
+        var partialViewport = new DesktopBounds(106, 136, 288, 70);
+        var outOfProc = new DesktopIconTarget[1];
+        var inProc = new DesktopIconTarget[1];
+        plan.Fill(0.4, false, outOfProc, partialViewport, nativeClipping: false);
+        plan.Fill(0.4, false, inProc, partialViewport, nativeClipping: true);
+
+        Assert.Equal(parked[0].Position, outOfProc[0].Position);
+        Assert.NotEqual(parked[0].Position, inProc[0].Position);
+
+        // Once viewport height reaches 0, even native clipping parks the icon.
+        var emptyViewport = new DesktopBounds(106, 136, 288, 0);
+        plan.Fill(0.95, false, inProc, emptyViewport, nativeClipping: true);
+        Assert.Equal(parked[0].Position, inProc[0].Position);
+    }
+
+    [Fact]
+    public async Task NativeShellHookDllAttachesFiltersCustomDrawHitTestWheelAndDoubleClickOnRealListView()
+    {
+        var dllPath = Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.ShellHook.dll");
+        Assert.True(File.Exists(dllPath), $"Expected compiled native DLL at {dllPath}");
+
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            nint parent = 0, list = 0;
+            ushort atom = 0;
+            var className = "DesktopOrganizer.TestHost." + Guid.NewGuid().ToString("N");
+            NativeMethods.WindowProc proc = NativeMethods.DefWindowProc;
+            try
+            {
+                var icc = new InitCommonControlsExData { Size = 8, Icc = 1 }; // ICC_LISTVIEW_CLASSES
+                InitCommonControlsEx(ref icc);
+
+                var wc = new NativeMethods.WindowClass
+                {
+                    Size = (uint)Marshal.SizeOf<NativeMethods.WindowClass>(),
+                    Procedure = proc,
+                    Instance = NativeMethods.GetModuleHandle(null),
+                    ClassName = className
+                };
+                atom = NativeMethods.RegisterClassEx(ref wc);
+                Assert.NotEqual((ushort)0, atom);
+
+                parent = NativeMethods.CreateWindowEx(0, className, "TestDefView", 0x02000000 | 0x10000000, // WS_CLIPCHILDREN | WS_VISIBLE
+                    -2000, -2000, 400, 400, 0, 0, wc.Instance, 0);
+                Assert.NotEqual(0, parent);
+
+                list = NativeMethods.CreateWindowEx(0, "SysListView32", "FolderView", 0x50000000, // WS_CHILD | WS_VISIBLE | LVS_ICON
+                    0, 0, 400, 400, parent, 0, wc.Instance, 0);
+                Assert.NotEqual(0, list);
+
+                InsertItem(list, 0, "Normal", 20, 20);
+                InsertItem(list, 1, "Hidden", 120, 20);
+                InsertItem(list, 2, "Clipped", 220, 20);
+
+                using var bridge = new ShellHookBridge(NullLogger<ShellHookBridge>.Instance, dllPath);
+                var quickHideCalls = 0;
+                (int FenceIndex, int Delta)? wheelReceived = null;
+                bridge.QuickHideRequested += () => quickHideCalls++;
+                bridge.FenceWheelScrolled += (idx, delta) => wheelReceived = (idx, delta);
+
+                var handles = new DesktopHandles(parent, 0, parent, list, parent, (uint)Environment.ProcessId);
+                Assert.True(bridge.TryAttach(handles));
+                Assert.True(bridge.IsAttached);
+
+                var fences = new[]
+                {
+                    new FenceClipDescriptor { Left = 200, Top = 0, Right = 320, Bottom = 120, Flags = FenceClipDescriptor.FlagScrollable }
+                };
+                var rules = new byte[] { ShellHookBridge.ItemRuleNormal, ShellHookBridge.ItemRuleHidden, ShellHookBridge.ItemRuleClipBase + 0 };
+                bridge.UpdateState(fences, rules, repaint: false);
+
+                // Paint into an offscreen memory DC via WM_PRINTCLIENT so SysListView32 renders every item
+                // without depending on screen visibility or flashing a window on the user's desktop.
+                PrintToMemoryDc(list, 400, 400);
+                PumpMessages();
+
+                var telemetry = bridge.ReadTelemetry();
+                Assert.True(telemetry.Attached);
+                Assert.True(telemetry.CustomDrawPrePaint > 0, "Expected NM_CUSTOMDRAW CDDS_PREPAINT to fire");
+                Assert.True(telemetry.CustomDrawItemPre >= 3, $"Expected >=3 CDDS_ITEMPREPAINT calls, got {telemetry.CustomDrawItemPre}");
+                Assert.True(telemetry.CustomDrawSkipped >= 1, "Expected hidden item to be skipped via CDRF_SKIPDEFAULT");
+                Assert.True(telemetry.CustomDrawClipped >= 1, "Expected clipped item to be clipped via IntersectClipRect");
+
+                // LVM_HITTEST on the hidden item must return -1.
+                var hiddenPos = GetItemPos(list, 1);
+                var hitHidden = HitTest(list, hiddenPos.X + 8, hiddenPos.Y + 8);
+                Assert.Equal(-1, hitHidden);
+
+                // Double-click on empty background (outside fence) must notify QuickHideRequested.
+                NativeMethods.SendMessage(list, 0x203, 1, Pack(380, 380)); // WM_LBUTTONDBLCLK
+                PumpMessages();
+                Assert.Equal(1, quickHideCalls);
+
+                // Mouse wheel over scrollable fence 0 must notify FenceWheelScrolled with exact index and delta.
+                var pt = new NativeMethods.Point(250, 50);
+                NativeMethods.ClientToScreen(list, ref pt);
+                var wParam = unchecked((nint)((uint)(ushort)unchecked((short)-120) << 16));
+                NativeMethods.SendMessage(list, 0x20A, wParam, Pack(pt.X, pt.Y)); // WM_MOUSEWHEEL
+                PumpMessages();
+                Assert.Equal((0, -120), wheelReceived);
+
+                // Quick-Hide hides all items on next paint.
+                var skippedBefore = bridge.ReadTelemetry().CustomDrawSkipped;
+                bridge.HideAll = true;
+                PrintToMemoryDc(list, 400, 400);
+                PumpMessages();
+                Assert.True(bridge.ReadTelemetry().CustomDrawSkipped >= skippedBefore + 3);
+
+                bridge.Detach();
+                PumpMessages();
+                Assert.False(bridge.IsAttached);
+                done.SetResult();
+            }
+            catch (Exception error) { done.SetException(error); }
+            finally
+            {
+                if (list != 0) NativeMethods.DestroyWindow(list);
+                if (parent != 0) NativeMethods.DestroyWindow(parent);
+                if (atom != 0) NativeMethods.UnregisterClass(className, NativeMethods.GetModuleHandle(null));
+                GC.KeepAlive(proc);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await done.Task;
+    }
+
+    private static void PrintToMemoryDc(nint window, int width, int height)
+    {
+        var screen = NativeMethods.GetDC(0);
+        var dc = NativeMethods.CreateCompatibleDC(screen);
+        var info = new NativeMethods.BitmapInfo { Size = 40, Width = width, Height = -height, Planes = 1, BitCount = 32 };
+        var bmp = NativeMethods.CreateDIBSection(dc, ref info, 0, out _, 0, 0);
+        var prev = NativeMethods.SelectObject(dc, bmp);
+        try { NativeMethods.SendMessage(window, 0x0318, dc, 4 | 2); } // WM_PRINTCLIENT | PRF_CLIENT | PRF_ERASEBKGND
+        finally
+        {
+            NativeMethods.SelectObject(dc, prev);
+            NativeMethods.DeleteObject(bmp);
+            NativeMethods.DeleteDC(dc);
+            NativeMethods.ReleaseDC(0, screen);
+        }
+    }
+
+    private static void PumpMessages()
+    {
+        for (var i = 0; i < 64 && PeekMessage(out var msg, 0, 0, 0, 1); i++)
+        {
+            TranslateMessage(ref msg);
+            DispatchMessage(ref msg);
+        }
+    }
+
+    private static nint Pack(int x, int y) => unchecked((int)((uint)(ushort)x | ((uint)(ushort)y << 16)));
+
+    private static void InsertItem(nint list, int index, string text, int x, int y)
+    {
+        var item = new LvItem { Mask = 1, Index = index, Text = Marshal.StringToHGlobalUni(text) };
+        try
+        {
+            var ptr = Marshal.AllocHGlobal(Marshal.SizeOf<LvItem>());
+            try
+            {
+                Marshal.StructureToPtr(item, ptr, false);
+                NativeMethods.SendMessage(list, 0x104D, 0, ptr); // LVM_INSERTITEMW
+                NativeMethods.SendMessage(list, 0x100F, index, Pack(x, y)); // LVM_SETITEMPOSITION
+            }
+            finally { Marshal.FreeHGlobal(ptr); }
+        }
+        finally { Marshal.FreeHGlobal(item.Text); }
+    }
+
+    private static NativeMethods.Point GetItemPos(nint list, int index)
+    {
+        var ptr = Marshal.AllocHGlobal(Marshal.SizeOf<NativeMethods.Point>());
+        try
+        {
+            NativeMethods.SendMessage(list, 0x1010, index, ptr); // LVM_GETITEMPOSITION
+            return Marshal.PtrToStructure<NativeMethods.Point>(ptr);
+        }
+        finally { Marshal.FreeHGlobal(ptr); }
+    }
+
+    private static int HitTest(nint list, int x, int y)
+    {
+        var ht = new LvHitTest { Point = new(x, y) };
+        var ptr = Marshal.AllocHGlobal(Marshal.SizeOf<LvHitTest>());
+        try
+        {
+            Marshal.StructureToPtr(ht, ptr, false);
+            return (int)NativeMethods.SendMessage(list, 0x1012, 0, ptr); // LVM_HITTEST
+        }
+        finally { Marshal.FreeHGlobal(ptr); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct InitCommonControlsExData { public uint Size, Icc; }
+    [StructLayout(LayoutKind.Sequential)] private struct LvItem
+    {
+        public uint Mask; public int Index, SubItem; public uint State, StateMask; public nint Text;
+        public int TextLength, Image; public nint Parameter; public int Indent, GroupId; public uint Columns;
+        public nint ColumnArray, ColumnFormats; public int Group;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct LvHitTest { public NativeMethods.Point Point; public uint Flags; public int Item, SubItem, Group; }
+    [StructLayout(LayoutKind.Sequential)] private struct Msg { public nint Window; public uint Id; public nuint WParam; public nint LParam; public uint Time; public NativeMethods.Point Pt; public uint Private; }
+    [DllImport("comctl32.dll")] private static extern bool InitCommonControlsEx(ref InitCommonControlsExData data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool PeekMessage(out Msg msg, nint window, uint min, uint max, uint remove);
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref Msg msg);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint DispatchMessage(ref Msg msg);
+}

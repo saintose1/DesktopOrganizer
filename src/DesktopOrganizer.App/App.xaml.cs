@@ -22,6 +22,7 @@ public partial class App : Application
 {
     private IHost? _host;
     private ILogger<App>? _logger;
+    private string? _dataDirectory;
     private Mutex? _instanceMutex;
     private bool _ownsMutex;
     private ProgramSearchWindow? _searchWindow;
@@ -41,6 +42,7 @@ public partial class App : Application
             builder.Logging.ClearProviders();
             var dataDirectory = Path.GetFullPath(builder.Configuration["StorageDirectory"] ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DesktopOrganizer"));
+            _dataDirectory = dataDirectory;
             // Interface language first, so even the earliest message boxes use it.
             try
             {
@@ -97,8 +99,12 @@ public partial class App : Application
             if (!bool.TryParse(builder.Configuration["NoDesktop"], out var noDesktop) || !noDesktop)
             {
                 var desktop = _host.Services.GetRequiredService<DesktopIntegrationService>();
+                var vm = _host.Services.GetRequiredService<MainWindowViewModel>();
                 var programSearch = _host.Services.GetRequiredService<ProgramShortcutSearch>();
                 desktop.SearchRequested += anchor => Dispatcher.BeginInvoke(new Action(() => ShowProgramSearch(programSearch, anchor)));
+                desktop.ConfigureFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => { vm.SelectFenceForConfiguration(id); tray.ShowWindow(); }));
+                desktop.CreateFenceRequested += () => Dispatcher.BeginInvoke(new Action(() => vm.CreateFenceFromDesktop()));
+                desktop.DeleteFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => vm.DeleteFenceById(id)));
                 desktop.Start();
             }
             _logger.LogInformation("DesktopOrganizer started");
@@ -152,7 +158,19 @@ public partial class App : Application
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
     {
-        _host?.Services.GetService<TrayApplicationService>()?.AllowSessionExit();
+        try
+        {
+            _host?.Services.GetService<TrayApplicationService>()?.AllowSessionExit();
+            _host?.Services.GetService<DesktopIntegrationService>()?.RestoreForSessionEnding();
+            if (_dataDirectory is not null)
+            {
+                var result = HiddenItemsRecovery.RestoreAll(_dataDirectory);
+                if (result.Restored != 0 || result.Failed.Count != 0)
+                    _logger?.LogInformation("Session ending restored hidden items: Restored={Restored}; Missing={Missing}; Failed={Failed}",
+                        result.Restored, result.Missing, result.Failed.Count);
+            }
+        }
+        catch (Exception exception) { _logger?.LogError(exception, "Session ending cleanup failed"); }
         base.OnSessionEnding(e);
     }
 }

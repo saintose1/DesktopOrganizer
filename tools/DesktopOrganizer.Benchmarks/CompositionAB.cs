@@ -77,13 +77,11 @@ internal static class CompositionAB
             capture.IsEnabled = true;
         };
         panel.Children.Add(capture);
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
-        timer.Tick += (_, _) => { if (host is not null && !host.HasExplorerGesture && !host.IsExplorerDragging && !host.IsLeftButtonDown) host.FinishNativeSelection(); };
-        timer.Start(); Stage(0);
+        Stage(0);
         try { app.Run(window); }
         finally
         {
-            timer.Stop(); host?.Dispose();
+            host?.Dispose();
             if (DesktopDiagnostics.CompositionState(handles) != original) throw new InvalidOperationException("Original ListView properties were not restored.");
         }
         Console.WriteLine("Manual A/B artifacts: " + directory); return 0;

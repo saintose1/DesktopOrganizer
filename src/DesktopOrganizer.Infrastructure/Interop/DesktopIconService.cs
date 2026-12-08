@@ -181,10 +181,6 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
     public Task ReconcileDropAsync(Func<DesktopIconSnapshot, IReadOnlyList<DesktopIconTarget>> layout,
         CancellationToken cancellationToken = default, IReadOnlySet<string>? positionScope = null) =>
         _worker.Run(() => { GetSession().ReconcileDrop(layout, cancellationToken, positionScope); return true; }, cancellationToken);
-    /// <summary>Diagnostic of the documented redraw lease only; never moves an item or synthesizes input.</summary>
-    public Task<IReadOnlyList<string>> ProbeRedrawVisibilityAsync() => _worker.Run<IReadOnlyList<string>>(() => GetSession().ProbeRedrawVisibility());
-    /// <summary>Checks real Shell selection enumeration; restores the original selected indices in finally.</summary>
-    public Task<string> ProbeSelectionEnumerationAsync() => _worker.Run(() => GetSession().ProbeSelectionEnumeration());
     private Session GetSession()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -200,6 +196,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
     {
         public DesktopHandles Handles { get; }
         private readonly ShellFolderView _shell;
+        private readonly RemoteListViewBuffer _memory;
         private readonly ILogger _logger;
         private readonly Dictionary<string, nint> _pidls = new(FenceIconLayout.IdentityComparer);
         private DesktopCoordinates _coordinates;
@@ -220,12 +217,17 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             if ((flags & 4) != 0) { Marshal.ThrowExceptionForHR(_shell.View.SetCurrentFolderFlags(4, 0)); _restoreGrid = true; }
         }
         public Session(DesktopHandles handles, ILogger logger, Action positioned, Action redrawn, ExplorerInteractionTrace? trace)
-        { Handles = handles; _logger = logger; _shell = new(handles); _positioned = positioned; _redrawn = redrawn; _trace = trace; }
+        {
+            Handles = handles; _logger = logger; _positioned = positioned; _redrawn = redrawn; _trace = trace;
+            _shell = new(handles);
+            try { _memory = new RemoteListViewBuffer(handles.ProcessId, logger); }
+            catch { _shell.Dispose(); throw; }
+        }
         public DesktopSelection Selection(DesktopPoint pressPoint, CancellationToken cancellationToken)
         {
             _trace?.Mark("SelectedSet.read.begin");
             using var dpi = new DesktopDpiScope(NativeMethods.GetWindowDpiAwarenessContext(Handles.Host));
-            using var memory = new RemoteListViewBuffer(Handles.ProcessId, _logger);
+            var memory = _memory;
             var origin = new NativeMethods.Point();
             if (!NativeMethods.ClientToScreen(Handles.IconList, ref origin)) throw new InvalidOperationException("Cannot read desktop coordinate origin.");
             var viewOrigin = SendMessage(Handles.IconList, 0x1029, 0, memory.Address(0)) != 0 ? memory.Read<NativeMethods.Point>(0) : new();
@@ -285,44 +287,6 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             }
             finally { Marshal.ReleaseComObject(selection); }
         }
-        public string ProbeSelectionEnumeration()
-        {
-            var count = (int)SendMessage(Handles.IconList, 0x1004, 0, 0);
-            if (count < 6) throw new InvalidOperationException("Six desktop items required for the selection probe.");
-            var original = new List<int>();
-            Marshal.ThrowExceptionForHR(_shell.View.GetFocusedItem(out var focus));
-            for (var i = 0; i < count; i++)
-                if ((SendMessage(Handles.IconList, 0x102C, i, 2) & 2) != 0) original.Add(i); // LVM_GETITEMSTATE
-            try
-            {
-                for (var i = 0; i < 4; i++) Marshal.ThrowExceptionForHR(_shell.View.SelectItem(i, i == 0 ? 5u : 1u));
-                var actual = Enumerable.Range(0, count).Where(i => (SendMessage(Handles.IconList, 0x102C, i, 2) & 2) != 0).ToArray();
-                var walked = new List<int>();
-                var start = 0;
-                while (_shell.View.GetSelectedItem(start, out var index) == 0)
-                {
-                    walked.Add(index); start = index + 1;
-                    if (walked.Count > count) throw new InvalidOperationException("Invalid selected index walk.");
-                }
-                var full = SelectedIdentities(CancellationToken.None);
-                var expected = actual.Select(Identity).ToHashSet(FenceIconLayout.IdentityComparer);
-                if (!expected.SetEquals(full)) throw new InvalidOperationException("Shell selection snapshot omitted selected items.");
-                var first = Read(CancellationToken.None).Icons.Single(i => i.Index == 0);
-                var captured = Selection(new(first.Bounds.X + first.Bounds.Width / 2, first.Bounds.Y + 10), CancellationToken.None);
-                if (!expected.SetEquals(captured.SelectedIds) || captured.InitialPositions.Count != 4 ||
-                    captured.DraggedItemId is null || !expected.Contains(captured.DraggedItemId))
-                    throw new InvalidOperationException("Press snapshot lost selected items, anchor or initial positions.");
-                Marshal.ThrowExceptionForHR(_shell.View.SelectItem(-1, 4));
-                if (SelectedIdentities(CancellationToken.None).Count != 0) throw new InvalidOperationException("Empty selection snapshot was not empty.");
-                return $"Selected indices=[{string.Join(',', actual)}]; old GetSelectedItem walk=[{string.Join(',', walked)}]; GetSelection snapshot={full.Count}; press snapshot={captured.SelectedIds.Count}; initial positions={captured.InitialPositions.Count}; empty selection=0; PASS";
-            }
-            finally
-            {
-                Marshal.ThrowExceptionForHR(_shell.View.SelectItem(-1, 4));
-                foreach (var index in original) Marshal.ThrowExceptionForHR(_shell.View.SelectItem(index, 1));
-                if (focus >= 0) Marshal.ThrowExceptionForHR(_shell.View.SelectItem(focus, 0x10));
-            }
-        }
         private DesktopPoint InitialPosition(int index)
         {
             Marshal.ThrowExceptionForHR(_shell.View.Item(index, out var pidl));
@@ -362,7 +326,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         public DesktopIconSnapshot Read(CancellationToken cancellationToken, IReadOnlyList<DesktopIcon>? scope = null)
         {
             using var dpi = new DesktopDpiScope(NativeMethods.GetWindowDpiAwarenessContext(Handles.Host));
-            using var memory = new RemoteListViewBuffer(Handles.ProcessId, _logger);
+            var memory = _memory;
             var count = (int)SendMessage(Handles.IconList, 0x1004, 0, 0);
             if (count is < 0 or > 100000) throw new InvalidOperationException("Invalid ListView icon count.");
             Marshal.ThrowExceptionForHR(_shell.View.ItemCount(2, out var shellCount)); // SVGIO_ALLVIEW
@@ -489,7 +453,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                 if (cached is null || cached.Icons.Count != _pidls.Count || NativeMethods.GetDpiForWindow(Handles.IconList) != _completeDpi)
                     return Read(cancellationToken);
                 using var dpi = new DesktopDpiScope(NativeMethods.GetWindowDpiAwarenessContext(Handles.Host));
-                using var memory = new RemoteListViewBuffer(Handles.ProcessId, _logger);
+                var memory = _memory;
                 DesktopCoordinates Coordinates()
                 {
                     var origin = new NativeMethods.Point();
@@ -608,7 +572,9 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                 var lastRead = started;
                 int? lastCount = null;
                 var reads = 0;
-                while (Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(4))
+                // Bound how long Explorer's redraw can stay frozen: normal SHCNE_UPDATEDIR takes ~0.6 s;
+                // never stall the whole desktop for several seconds if a single item lags.
+                while (Stopwatch.GetElapsedTime(started) < TimeSpan.FromMilliseconds(1200))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var count = (int)SendMessage(Handles.IconList, 0x1004, 0, 0); // LVM_GETITEMCOUNT
@@ -638,19 +604,6 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             }
             finally { SetRedraw(true); }
         }
-        public IReadOnlyList<string> ProbeRedrawVisibility()
-        {
-            var info = new NativeMethods.GuiThreadInfo { Size = (uint)Marshal.SizeOf<NativeMethods.GuiThreadInfo>() };
-            var thread = NativeMethods.GetWindowThreadProcessId(Handles.IconList, out _);
-            if ((NativeMethods.GetAsyncKeyState(1) & 0x8000) != 0 || !NativeMethods.GetGUIThreadInfo(thread, ref info) || info.Capture != 0)
-                throw new InvalidOperationException("Wait for the actual Explorer gesture to finish before the diagnostic.");
-            var states = new List<string>();
-            string State(string label) => label + $": visible={NativeMethods.IsWindowVisible(Handles.IconList)}; style=0x{NativeMethods.GetWindowStyle(Handles.IconList, -16):X}; ex=0x{NativeMethods.GetWindowStyle(Handles.IconList, -20):X}";
-            states.Add(State("Before"));
-            try { Marshal.ThrowExceptionForHR(_shell.View.SetRedraw(false)); states.Add(State("SetRedraw(false)")); }
-            finally { Marshal.ThrowExceptionForHR(_shell.View.SetRedraw(true)); states.Add(State("SetRedraw(true)")); }
-            return states;
-        }
         public void Dispose()
         {
             try
@@ -658,7 +611,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                 if (_restoreGrid) Marshal.ThrowExceptionForHR(_shell.View.SetCurrentFolderFlags(4, 4));
             }
             catch (Exception error) { _logger.LogWarning(error, "Could not restore Explorer snap-to-grid after icon session"); }
-            finally { foreach (var pidl in _pidls.Values) Marshal.FreeCoTaskMem(pidl); _pidls.Clear(); _shell.Dispose(); }
+            finally { foreach (var pidl in _pidls.Values) Marshal.FreeCoTaskMem(pidl); _pidls.Clear(); _memory.Dispose(); _shell.Dispose(); }
         }
     }
     // Synchronous messages run only on the dedicated worker. The remote buffers stay alive until

@@ -280,3 +280,22 @@ Post-drop flash и застывание припаркованных значк�
 - [ ] Повторить физический drop с ярлыками общего рабочего стола без права записи атрибутов. На такой конфигурации Explorer может показать значок между завершением жеста и возвратом за экран.
 - [x] Перенос общих ярлыков в личный профиль после подтверждения и отдельная группа поиска программ.
 - [ ] Покадровая проверка быстрого физического drop на рабочем столе и drop из окна Проводника в обоих режимах скрытия. Отдельно сравнить запуск анимации после простоя с эталоном.
+
+## Очистка архитектуры и оптимизация простоя
+
+- [x] Удалён неиспользуемый код прежних подходов (`ExplorerBackgroundMouse`, `MarqueeCompositionGate`, неиспользуемый `NativeSelection` state); диагностические пробы (`DesktopDiagnostics`, `ProbeSelectionEnumeration`, `ProbeRedrawVisibility`) вынесены из production `Infrastructure` в `tools/DesktopOrganizer.Diagnostics`.
+- [x] Убрана фоновая нагрузка в простое: `_inputTimer` (16 мс) работает только во время активного drag/resize/capture Fence; `WM_INPUT` hover-проверка коалесцируется до ~60 Гц с O(1) проверкой окон и нулевыми аллокациями в `ScheduleHoverDeadline`; `RemoteListViewBuffer` переиспользуется на время жизни `Session` вместо `OpenProcess`/`VirtualAllocEx` на каждое чтение.
+- [x] Надёжность: `OnSessionEnding` синхронно восстанавливает скрытые атрибутом `Hidden` и (в пределах короткого таймаута) припаркованные значки; устранена утечка подписки `Texts.LanguageChanged` в `MainWindowViewModel`; состояния `DesktopIntegrationService` и `DesktopIconCoordinator` приведены к явным enum (`PresentationPhase`, `CoordinatorState`), критичные `async void` заменены на отслеживаемые `Task`.
+- [x] Защита скрытия: `DesktopIconService` пропускает атрибут `Hidden` для облачных/OneDrive-файлов (оставляя их припаркованными); блокировка `SetRedraw(false)` в `Reveal` ограничена 1,2 с вместо 4 с.
+- [ ] Debug-сборка (заблокирована работающим процессом `DesktopOrganizer.App` в `bin/Debug`) и физическая проверка нового билда на реальном рабочем столе.
+
+## Нативная интеграция Explorer уровня Stardock Fences (`DesktopOrganizer.ShellHook.dll`)
+
+- [x] Нативная C++ Win32 DLL `src/DesktopOrganizer.ShellHook/DesktopOrganizer.ShellHook.dll` (~19 КБ, UCRT64 `g++`, без внешних зависимостей и без .NET CLR в `explorer.exe`). Однократный bootstrap через `WH_CALLWNDPROC` → `SetWindowSubclass` на `SHELLDLL_DefView`/`SysListView32` → немедленный unhook и авто-выгрузка (`FreeLibraryAndExitThread`) при закрытии или падении хоста.
+- [x] Shared-memory мост (`ShellHookBridge.cs`, 3656 байт, ABI проверен `static_assert` и тестами): мгновенное скрытие в `NM_CUSTOMDRAW` (`CDRF_SKIPDEFAULT`) без 650 мс `FileAttributes.Hidden` и без вспышек при drop, попиксельная обрезка иконок (`IntersectClipRect` + `RestoreDC`) при анимации и прокрутке.
+- [x] Прокрутка колёсиком мыши внутри Fence (`FenceScrollGeometry`, `WM_MOUSEWHEEL` с сохранением `Ctrl+Wheel` зума) и индикатор полосы прокрутки.
+- [x] Quick-Hide по двойному клику по пустому рабочему столу (`WM_LBUTTONDBLCLK` → `SetQuickHide`).
+- [x] Контекстное меню заголовка Fence по ПКМ (Свернуть/Развернуть, Настроить, Создать новую, Удалить) с локализацией RU/EN.
+- [x] Сглаженные скруглённые углы (anti-aliased SDF rounded rect + `CreateRoundRectRgn`) в `NativeFenceSurface` и `FenceBitmapRenderer`.
+- [x] Release: 0 ошибок/предупреждений, 395 тестов (включая сквозной нативный тест `DesktopOrganizer.ShellHook.dll` на реальном `SysListView32`).
+- [ ] Физическая проверка на реальном интерактивном рабочем столе Windows 11: скролл, анимация с обрезкой, Quick-Hide двойным кликом, ПКМ по заголовку и чистая выгрузка DLL при выходе.

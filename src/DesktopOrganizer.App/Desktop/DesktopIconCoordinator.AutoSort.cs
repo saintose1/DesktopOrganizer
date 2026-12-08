@@ -25,7 +25,7 @@ public sealed partial class DesktopIconCoordinator
         var monitors = _monitors.ToArray();
         IReadOnlyList<Fence> changed = FenceAutoSort.AssignNew(source, newcomers, snapshot.Metrics, f => scales[f.Id]);
         if (SameState(source, changed)) return;
-        _applyingDrop = true;
+        _state = CoordinatorState.ApplyingLayout;
         try
         {
             var positioned = await _transaction.ApplyPlannedAsync(final =>
@@ -44,6 +44,6 @@ public sealed partial class DesktopIconCoordinator
             ApplySnapshot(positioned);
             _logger.LogInformation("Auto-sort placed {Count} new desktop items into groups", newcomers.Length);
         }
-        finally { _applyingDrop = false; }
+        finally { if (_state == CoordinatorState.ApplyingLayout) _state = CoordinatorState.Observing; }
     }
 }

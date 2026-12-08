@@ -20,20 +20,7 @@ internal static class NativeMethods
     internal delegate nint WindowProc(nint window, uint message, nint wParam, nint lParam);
     internal delegate bool MonitorProc(nint monitor, nint dc, ref Rect bounds, nint parameter);
     internal delegate void WinEventProc(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time);
-    internal delegate nint MouseHookProc(int code, nint message, nint data);
-    [StructLayout(LayoutKind.Sequential)] internal struct MouseHookData
-    { public Point Position; public uint MouseData, Flags, Time; public nuint Extra; }
-    [StructLayout(LayoutKind.Sequential)] internal struct Message
-    { public nint Window; public uint Id; public nuint WParam; public nint LParam; public uint Time; public Point Position; public uint Private; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] internal static extern nint SetWindowsHookEx(int kind, MouseHookProc callback, nint module, uint thread);
-    [DllImport("user32.dll", SetLastError = true)] internal static extern bool UnhookWindowsHookEx(nint hook);
-    [DllImport("user32.dll")] internal static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] internal static extern int GetMessage(out Message message, nint window, uint minimum, uint maximum);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern bool PeekMessage(out Message message, nint window, uint minimum, uint maximum, uint remove);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] internal static extern bool PostThreadMessage(uint thread, uint message, nint wParam, nint lParam);
-    [DllImport("kernel32.dll")] internal static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint window);
-    [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
     [DllImport("user32.dll", SetLastError = true)] internal static extern nint SetWinEventHook(uint minimum, uint maximum, nint module, WinEventProc callback, uint process, uint thread, uint flags);
     [DllImport("user32.dll")] internal static extern bool UnhookWinEvent(nint hook);
     [DllImport("user32.dll")] internal static extern nint GetWindow(nint window, uint command);
@@ -60,6 +47,7 @@ internal static class NativeMethods
     [DllImport("gdi32.dll")] internal static extern nint ExtCreateRegion(nint transform, uint size, byte[] data);
     [DllImport("shell32.dll")] internal static extern nint ILClone(nint pidl);
     [DllImport("gdi32.dll")] internal static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")] internal static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int widthEllipse, int heightEllipse);
     [DllImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool SetRectRgn(nint region, int left, int top, int right, int bottom);
     [DllImport("gdi32.dll")] internal static extern int CombineRgn(nint destination, nint first, nint second, int operation);
     [DllImport("gdi32.dll")] internal static extern nint CreateSolidBrush(uint color);
@@ -166,4 +154,16 @@ internal static class NativeMethods
         return name.ToString();
     }
     internal static uint ProcessOf(nint window) { GetWindowThreadProcessId(window, out var id); return id; }
+}
+
+internal static class MouseMessagePoint
+{
+    public static bool TryPack(int x, int y, out nint parameter)
+    {
+        parameter = 0;
+        if (x is < short.MinValue or > short.MaxValue || y is < short.MinValue or > short.MaxValue) return false;
+        parameter = unchecked((int)((uint)(ushort)x | ((uint)(ushort)y << 16)));
+        return true;
+    }
+    public static NativeMethods.Point Unpack(uint parameter) => new(unchecked((short)parameter), unchecked((short)(parameter >> 16)));
 }

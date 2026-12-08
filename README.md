@@ -28,7 +28,14 @@ Windows-приложение для организации настоящих з
 - Hover expand свёрнутой группы с возвратом ручного состояния после ухода курсора.
 - Настоящие Explorer icons: штатные клики, double-click, multi-select, multi-drag
   и перенос значков или выделенной группы внутрь/наружу Fence. Это не WPF-копии.
-- Назначенные значки раскрываются вместе с Fence: входят со стороны нижней кромки и доезжают до своих ячеек.
+- Скруглённые углы групп, плавная анимация сворачивания/раскрытия с попиксельной обрезкой значков
+  внутри рамки Fence (через нативную C++ DLL `DesktopOrganizer.ShellHook.dll` в потоке рабочего стола Explorer).
+- Прокрутка колёсиком мыши внутри компактных групп с индикатором полосы прокрутки.
+- Quick-Hide: двойной клик по пустому месту рабочего стола мгновенно скрывает или возвращает все группы и значки.
+- Контекстное меню заголовка Fence по ПКМ: свернуть/развернуть, настроить группу, создать новую, удалить.
+- При подключённой `DesktopOrganizer.ShellHook.dll` свёрнутые группы скрываются мгновенно в `NM_CUSTOMDRAW`
+  без изменения файлового атрибута `Hidden` и без вспышек при drop (если DLL недоступна, сохраняется
+  резервный out-of-process режим).
 - Кастомизация шрифта, размера, bold/italic, выравнивания и цвета заголовка;
   независимые цвета/прозрачность header, body и border, live preview и color picker.
 - Длительности collapse/expand в Settings. Fence и значки используют общий animation
@@ -49,8 +56,10 @@ Windows-приложение для организации настоящих з
 - Авто-сортировка: в «Оформление группы → Авто-сортировка» задаются маски имён
   (`*.png; *.lnk; Steam*`); новые файлы на рабочем столе сами попадают в первую подходящую Fence.
 - Значки свёрнутых Fence скрываются атрибутом Hidden, если Windows
-  разрешает менять атрибут. Значки без этого доступа возвращаются за экран после drop.
+  разрешает менять атрибут и файл не синхронизируется с OneDrive. Значки без этого доступа
+  и облачные файлы возвращаются за экран после drop.
   Аварийное восстановление без запуска программы: `DesktopOrganizer.App.exe --RestoreHidden=true`.
+  При завершении сеанса Windows (`OnSessionEnding`) скрытые и припаркованные значки также восстанавливаются.
 - «Группы → Исправить общие ярлыки» переносит назначенные общие `.lnk` после подтверждения.
   Привязки сохраняются, оригиналы остаются в `shared-shortcut-backups` внутри папки данных.
   Перенос выполняется при наличии прав на исходный ярлык и свободного имени на личном рабочем столе.
@@ -146,10 +155,11 @@ GitHub используется как **приватный backup исходн�
 
 ## Архитектура
 
-- `DesktopOrganizer.Core` — immutable models, validation, чистая геометрия.
-- `DesktopOrganizer.Infrastructure` — JSON, Windows settings, Win32/Shell COM interop.
+- `DesktopOrganizer.Core` — immutable models, validation, чистая геометрия и расчёт прокрутки.
+- `DesktopOrganizer.ShellHook` — нативная C++ Win32 DLL (~19 КБ, без внешних рантаймов) для `SetWindowSubclass` на `SHELLDLL_DefView`/`SysListView32`, `NM_CUSTOMDRAW` скрытия/обрезки, скролла и Quick-Hide.
+- `DesktopOrganizer.Infrastructure` — JSON, Windows settings, Win32/Shell COM interop и `ShellHookBridge`.
 - `DesktopOrganizer.App` — WPF/MVVM, DI, presentation, страницы и tray lifecycle.
-- `tests/DesktopOrganizer.Tests` — unit/contract tests.
+- `tests/DesktopOrganizer.Tests` — unit/contract и сквозные нативные `SysListView32` tests.
 - `tools/` — исходники диагностических, benchmark и branding utilities;
   их локальные outputs не входят в repository.
 

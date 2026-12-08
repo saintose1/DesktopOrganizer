@@ -26,11 +26,12 @@ public sealed partial class DesktopIconCoordinator
     /// </summary>
     private void RepairExpandedDrift(DesktopIconSnapshot snapshot)
     {
-        if (Busy() || _moving || _pending is not null) return;
+        if (Busy() || IsMoving || _pending is not null) return;
         var present = FenceIconLayout.Match(snapshot.Icons);
         var drifted = _fences.Where(f => !f.IsCollapsed).SelectMany(f => f.Icons.Select(i => (Fence: f, Icon: i)))
             .Any(p => present.TryGetValue(p.Icon.StableId, out var icon) &&
-                Math.Abs(icon.Position.X - p.Fence.X - p.Icon.OffsetX) + Math.Abs(icon.Position.Y - p.Fence.Y - p.Icon.OffsetY) > 2);
+                Math.Abs(icon.Position.X - p.Fence.X - p.Icon.OffsetX) +
+                Math.Abs(icon.Position.Y - (p.Fence.Y + p.Icon.OffsetY - GetScrollOffset(p.Fence.Id))) > 2);
         if (!drifted) return;
         _host.Trace.Mark("Layout.drift");
         _logger.LogInformation("Returning expanded-group items Explorer placed outside their Fence");
@@ -41,13 +42,13 @@ public sealed partial class DesktopIconCoordinator
         if (Busy() || _monitors.Count == 0) return;
         var stranded = IconPlacement.DisplacedParking(_fences, [], snapshot, [], _monitors);
         if (stranded.Count == 0) return;
-        _applyingDrop = true;
+        _state = CoordinatorState.ApplyingLayout;
         try
         {
             ApplySnapshot(await _transaction.PositionVerifiedAsync(stranded, _shutdown.Token, drop: true));
             _logger.LogInformation("Re-parked {Count} collapsed-group items Explorer had placed on the desktop", stranded.Count);
         }
-        finally { _applyingDrop = false; }
+        finally { if (_state == CoordinatorState.ApplyingLayout) _state = CoordinatorState.Observing; }
     }
     private bool DropAffectsFence(ExplorerDrop drop) => FenceIconLayout.DropTarget(_fences, drop.Point, _host.GetScale) is not null ||
         _fences.SelectMany(f => f.Icons).Any(i => drop.DraggedIds.Contains(i.StableId, FenceIconLayout.IdentityComparer));
@@ -67,7 +68,7 @@ public sealed partial class DesktopIconCoordinator
         var parked = new HashSet<string>(FenceIconLayout.IdentityComparer);
         var beforeCounters = (_icons as IDesktopPositionDiagnostics)?.PositionCounters ?? default;
         var beforePaints = _host.RepaintCount;
-        _applyingDrop = true;
+        _state = CoordinatorState.ApplyingLayout;
         try
         {
             using var paint = _host.SuppressExplorerPainting();
@@ -120,6 +121,6 @@ public sealed partial class DesktopIconCoordinator
             // Hide newly parked items right away: continuous drags leave no idle observation to do it.
             await SettleConcealmentAsync();
         }
-        finally { _applyingDrop = false; }
+        finally { if (_state == CoordinatorState.ApplyingLayout) _state = CoordinatorState.Observing; }
     }
 }

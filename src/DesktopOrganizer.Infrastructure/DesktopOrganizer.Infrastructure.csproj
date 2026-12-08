@@ -5,10 +5,15 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DesktopOrganizer.Tests" />
+    <InternalsVisibleTo Include="DesktopOrganizer.Diagnostics" />
+    <InternalsVisibleTo Include="DesktopOrganizer.Benchmarks" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../DesktopOrganizer.Core/DesktopOrganizer.Core.csproj" />
     <PackageReference Include="Serilog.Extensions.Hosting" Version="10.0.0" />
     <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('../DesktopOrganizer.ShellHook/bin/DesktopOrganizer.ShellHook.dll')">
+    <Content Include="../DesktopOrganizer.ShellHook/bin/DesktopOrganizer.ShellHook.dll" Link="DesktopOrganizer.ShellHook.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

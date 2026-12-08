@@ -1,0 +1,321 @@
+using System.ComponentModel;
+using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Microsoft.Extensions.Logging;
+
+namespace DesktopOrganizer.Infrastructure.Interop;
+
+public readonly record struct ShellHookTelemetry(
+    bool Attached, uint CustomDrawPrePaint, uint CustomDrawItemPre, uint CustomDrawSkipped,
+    uint CustomDrawClipped, uint WheelEvents, uint DblClickEvents, uint HitTestsFiltered);
+
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
+public struct FenceClipDescriptor
+{
+    public int Left;
+    public int Top;
+    public int Right;
+    public int Bottom;
+    public uint Flags;
+    public uint Reserved;
+
+    public const uint FlagCollapsed = 1u << 0;
+    public const uint FlagScrollable = 1u << 1;
+    public const uint FlagAnimating = 1u << 2;
+}
+
+/// <summary>
+/// Host-side controller for DesktopOrganizer.ShellHook.dll running inside explorer.exe's desktop thread.
+/// Shares a single 4 KB memory-mapped state table for O(1) NM_CUSTOMDRAW hiding/clipping,
+/// desktop double-click Quick-Hide, and Fence mouse-wheel scrolling.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed unsafe class ShellHookBridge : IDisposable
+{
+    public const uint ProtocolVersion = 1;
+    public const uint ProtocolMagic = 0x444F5348u;
+    public const int MaxFences = 64;
+    public const int MaxItems = 2048;
+    public const byte ItemRuleNormal = 0;
+    public const byte ItemRuleHidden = 1;
+    public const byte ItemRuleClipBase = 2;
+
+    private const uint WmQuickHide = 0x8000 + 0x101;
+    private const uint WmFenceWheel = 0x8000 + 0x102;
+    private const uint WmDetached = 0x8000 + 0x103;
+    private const string ShmName = "Local\\DesktopOrganizer.ShellHook.v1";
+    private const string ReceiverClassPrefix = "DesktopOrganizer.ShellBridge.";
+
+    private readonly ILogger<ShellHookBridge> _logger;
+    private readonly string _dllPath;
+    private readonly string _className = ReceiverClassPrefix + Guid.NewGuid().ToString("N");
+    private readonly NativeMethods.WindowProc _proc;
+    private static readonly Dictionary<nint, ShellHookBridge> Receivers = [];
+
+    private nint _receiver;
+    private ushort _classAtom;
+    private nint _module;
+    private delegate* unmanaged[Stdcall]<nint, nint, int> _attachFn;
+    private delegate* unmanaged[Stdcall]<nint, int> _detachFn;
+    private delegate* unmanaged[Stdcall]<nint, int> _refreshFn;
+
+    private MemoryMappedFile? _shm;
+    private MemoryMappedViewAccessor? _view;
+    private byte* _basePtr;
+    private ShellHookSharedState* _state;
+    private DesktopHandles? _handles;
+    private bool _disposed;
+
+    public event Action? QuickHideRequested;
+    public event Action<int, int>? FenceWheelScrolled;
+    public event Action? Detached;
+
+    public bool IsAttached => !_disposed && _state is not null && Volatile.Read(ref _state->Attached) != 0;
+    public bool HideAll
+    {
+        get => !_disposed && _state is not null && Volatile.Read(ref _state->HideAll) != 0;
+        set
+        {
+            if (_disposed || _state is null) return;
+            var next = value ? 1u : 0u;
+            if (Volatile.Read(ref _state->HideAll) == next) return;
+            Volatile.Write(ref _state->HideAll, next);
+            Interlocked.Increment(ref _state->Generation);
+            RequestRepaint();
+        }
+    }
+
+    public ShellHookBridge(ILogger<ShellHookBridge> logger, string? dllPath = null)
+    {
+        _logger = logger;
+        _dllPath = dllPath ?? Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.ShellHook.dll");
+        _proc = OnMessage;
+    }
+
+    public bool TryAttach(DesktopHandles handles)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (IsAttached && _handles == handles) return true;
+        Detach();
+
+        if (!File.Exists(_dllPath))
+        {
+            _logger.LogInformation("Native ShellHook DLL not found at {Path}; falling back to out-of-process mode", _dllPath);
+            return false;
+        }
+
+        try
+        {
+            EnsureReceiverWindow();
+            EnsureSharedMemory();
+
+            _state->Version = ProtocolVersion;
+            _state->Magic = ProtocolMagic;
+            _state->HostWindow = (ulong)_receiver;
+            _state->HostPid = (uint)Environment.ProcessId;
+            _state->Active = 1;
+            _state->HideAll = 0;
+            _state->FenceCount = 0;
+            _state->ItemRuleCount = 0;
+            _state->Attached = 0;
+            Interlocked.Increment(ref _state->Generation);
+
+            if (_module == 0)
+            {
+                _module = NativeLibrary.Load(_dllPath);
+                _attachFn = (delegate* unmanaged[Stdcall]<nint, nint, int>)NativeLibrary.GetExport(_module, "DO_Attach");
+                _detachFn = (delegate* unmanaged[Stdcall]<nint, int>)NativeLibrary.GetExport(_module, "DO_Detach");
+                _refreshFn = (delegate* unmanaged[Stdcall]<nint, int>)NativeLibrary.GetExport(_module, "DO_Refresh");
+            }
+
+            if (_attachFn(handles.DefView, handles.IconList) == 0)
+            {
+                _logger.LogWarning("DesktopOrganizer.ShellHook DO_Attach returned false; falling back to out-of-process mode");
+                return false;
+            }
+
+            _handles = handles;
+            var attached = Volatile.Read(ref _state->Attached) != 0;
+            if (attached)
+                _logger.LogInformation("Native Explorer ShellHook attached to DefView=0x{DefView:X}; ListView=0x{List:X}", handles.DefView, handles.IconList);
+            else
+                _logger.LogWarning("Native Explorer ShellHook did not confirm attachment; falling back to out-of-process mode");
+            return attached;
+        }
+        catch (Exception error)
+        {
+            _logger.LogWarning(error, "Native Explorer ShellHook unavailable; continuing in out-of-process mode");
+            Detach();
+            return false;
+        }
+    }
+
+    public void UpdateState(ReadOnlySpan<FenceClipDescriptor> fences, ReadOnlySpan<byte> itemRules, bool repaint = false)
+    {
+        if (_disposed || _state is null) return;
+        var fCount = Math.Min(fences.Length, MaxFences);
+        var iCount = Math.Min(itemRules.Length, MaxItems);
+
+        for (var i = 0; i < fCount; i++)
+            _state->Fences[i] = fences[i];
+        Volatile.Write(ref _state->FenceCount, (uint)fCount);
+
+        if (iCount > 0)
+            itemRules[..iCount].CopyTo(new Span<byte>(_state->ItemRules, MaxItems));
+        if (iCount < MaxItems)
+            new Span<byte>(_state->ItemRules + iCount, MaxItems - iCount).Clear();
+        Volatile.Write(ref _state->ItemRuleCount, (uint)iCount);
+
+        Interlocked.Increment(ref _state->Generation);
+        if (repaint) RequestRepaint();
+    }
+
+    public void RequestRepaint()
+    {
+        if (_disposed || _handles is null || _refreshFn is null || !IsAttached) return;
+        _refreshFn(_handles.DefView);
+    }
+
+    public ShellHookTelemetry ReadTelemetry()
+    {
+        if (_disposed || _state is null) return default;
+        return new(
+            Volatile.Read(ref _state->Attached) != 0,
+            Volatile.Read(ref _state->CustomDrawPrePaint),
+            Volatile.Read(ref _state->CustomDrawItemPre),
+            Volatile.Read(ref _state->CustomDrawSkipped),
+            Volatile.Read(ref _state->CustomDrawClipped),
+            Volatile.Read(ref _state->WheelEvents),
+            Volatile.Read(ref _state->DblClickEvents),
+            Volatile.Read(ref _state->HitTestsFiltered));
+    }
+
+    public void Detach()
+    {
+        if (_state is not null) Volatile.Write(ref _state->Active, 0);
+        if (_handles is { } handles && _detachFn is not null && NativeMethods.IsWindow(handles.DefView))
+        {
+            try { _detachFn(handles.DefView); }
+            catch (Exception error) { _logger.LogDebug(error, "ShellHook DO_Detach interrupted"); }
+        }
+        _handles = null;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Detach();
+        if (_receiver != 0)
+        {
+            Receivers.Remove(_receiver);
+            NativeMethods.DestroyWindow(_receiver);
+            _receiver = 0;
+        }
+        if (_classAtom != 0)
+        {
+            NativeMethods.UnregisterClass(_className, NativeMethods.GetModuleHandle(null));
+            _classAtom = 0;
+        }
+        if (_view is not null)
+        {
+            if (_basePtr is not null) { _view.SafeMemoryMappedViewHandle.ReleasePointer(); _basePtr = null; _state = null; }
+            _view.Dispose();
+            _view = null;
+        }
+        _shm?.Dispose();
+        _shm = null;
+        if (_module != 0)
+        {
+            NativeLibrary.Free(_module);
+            _module = 0;
+            _attachFn = null; _detachFn = null; _refreshFn = null;
+        }
+        GC.KeepAlive(_proc);
+    }
+
+    private void EnsureReceiverWindow()
+    {
+        if (_receiver != 0) return;
+        var wc = new NativeMethods.WindowClass
+        {
+            Size = (uint)Marshal.SizeOf<NativeMethods.WindowClass>(),
+            Procedure = _proc,
+            Instance = NativeMethods.GetModuleHandle(null),
+            ClassName = _className
+        };
+        _classAtom = NativeMethods.RegisterClassEx(ref wc);
+        if (_classAtom == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        _receiver = NativeMethods.CreateWindowEx(0, _className, "", 0, 0, 0, 0, 0, -3, 0, wc.Instance, 0); // HWND_MESSAGE
+        if (_receiver == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        Receivers.Add(_receiver, this);
+    }
+
+    private void EnsureSharedMemory()
+    {
+        if (_state is not null) return;
+        var size = sizeof(ShellHookSharedState);
+        _shm = MemoryMappedFile.CreateOrOpen(ShmName, size, MemoryMappedFileAccess.ReadWrite);
+        _view = _shm.CreateViewAccessor(0, size, MemoryMappedFileAccess.ReadWrite);
+        _view.SafeMemoryMappedViewHandle.AcquirePointer(ref _basePtr);
+        _state = (ShellHookSharedState*)_basePtr;
+        new Span<byte>(_basePtr, size).Clear();
+    }
+
+    private static nint OnMessage(nint window, uint message, nint wParam, nint lParam)
+    {
+        if (Receivers.TryGetValue(window, out var bridge))
+        {
+            try
+            {
+                if (message == WmQuickHide) { bridge.QuickHideRequested?.Invoke(); return 0; }
+                if (message == WmFenceWheel)
+                {
+                    var raw = unchecked((uint)(long)wParam);
+                    var fenceIndex = (int)(raw & 0xFFFF);
+                    var delta = unchecked((short)(raw >> 16));
+                    bridge.FenceWheelScrolled?.Invoke(fenceIndex, delta);
+                    return 0;
+                }
+                if (message == WmDetached) { bridge.Detached?.Invoke(); return 0; }
+            }
+            catch (Exception error) { bridge._logger.LogWarning(error, "ShellHook message handler interrupted"); }
+        }
+        return NativeMethods.DefWindowProc(window, message, wParam, lParam);
+    }
+
+    internal static int SharedStateByteSize => sizeof(ShellHookSharedState);
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    internal struct ShellHookSharedState
+    {
+        public uint Version;
+        public uint Magic;
+        public ulong HostWindow;
+        public uint HostPid;
+        public uint Generation;
+        public uint Active;
+        public uint HideAll;
+        public uint FenceCount;
+        public uint ItemRuleCount;
+
+        public uint Attached;
+        public uint CustomDrawPrePaint;
+        public uint CustomDrawItemPre;
+        public uint CustomDrawSkipped;
+        public uint CustomDrawClipped;
+        public uint WheelEvents;
+        public uint DblClickEvents;
+        public uint HitTestsFiltered;
+
+        public FenceClipArray Fences;
+        public fixed byte ItemRules[MaxItems];
+    }
+
+    [System.Runtime.CompilerServices.InlineArray(MaxFences)]
+    internal struct FenceClipArray
+    {
+        private FenceClipDescriptor _element0;
+    }
+}

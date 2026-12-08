@@ -289,5 +289,10 @@ public static class Texts
         ["Неизвестное выравнивание текста."] = "Unknown text alignment.",
         ["Цвет: введите HEX в формате #RRGGBB."] = "Color: enter HEX as #RRGGBB.",
         ["Непрозрачность должна быть от 0 до 100%."] = "Opacity must be between 0 and 100%.",
+        // Desktop Fence context menu
+        ["Свернуть группу"] = "Collapse group",
+        ["Развернуть группу"] = "Expand group",
+        ["Настроить группу…"] = "Configure group…",
+        ["Создать новую группу"] = "Create new group",
     };
 }

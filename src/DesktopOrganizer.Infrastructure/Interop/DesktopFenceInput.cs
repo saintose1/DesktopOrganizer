@@ -41,6 +41,13 @@ internal sealed class DesktopFenceInput(Win32DesktopHost host, nint window)
             case 0x2A3: SetHover(FenceHit.None); return true; // WM_MOUSELEAVE
             case 0x201: Begin(); return true;
             case 0x202: Finish(); return true;
+            case 0x205: // WM_RBUTTONUP
+                if (!Active && host.InteractionEnabled && Fence is not null)
+                {
+                    var pt = host.GetPointer();
+                    if (Hit(pt) is FenceHit.Header or FenceHit.Collapse) host.ShowFenceContextMenu(Fence, window, pt);
+                }
+                return true;
             case 0x215: // WM_CAPTURECHANGED
             case 0x1F: // WM_CANCELMODE
             case 0x82: // WM_NCDESTROY (Explorer can destroy its children)
@@ -68,6 +75,7 @@ internal sealed class DesktopFenceInput(Win32DesktopHost host, nint window)
         }
         NativeMethods.SetCapture(window);
         if (NativeMethods.GetCapture() != window) Cancel();
+        else host.NotifyCaptureStarted();
     }
 
     public void Poll()
@@ -92,7 +100,7 @@ internal sealed class DesktopFenceInput(Win32DesktopHost host, nint window)
         if (_gesture == FenceHit.Header && (NativeMethods.GetAsyncKeyState(0x12) & 0x8000) == 0)
             next = FenceInteractionGeometry.KeepHeaderAccessible(FenceSnapping.Snap(next,
                 FenceInteractionGeometry.VisibleHeight(next, _gestureScale), _neighbours, _monitors, _gestureScale), _gestureScale, _monitors);
-        next = FenceIconLayout.ConstrainResize(next, _original, _gesture, _metrics, _gestureScale);
+        next = FenceIconLayout.ConstrainResize(next, _original, _gesture, _metrics, _gestureScale, allowScroll: host.ShellHookAttached);
         if (next != Fence) host.NotifyInteraction(new(next, InteractionPhase.Preview) { Hit = _gesture });
     }
 

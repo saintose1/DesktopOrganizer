@@ -113,13 +113,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _logger = logger;
         _desktop = desktop;
         _sharedShortcuts = sharedShortcuts;
-        Texts.LanguageChanged += () =>
-        {
-            OnPropertyChanged(nameof(Title)); OnPropertyChanged(nameof(ConnectionLabel)); OnPropertyChanged(nameof(IconStatus));
-            Status = ""; // earlier status lines were in the previous language
-            if (IsOverviewPage) RefreshOverview();
-            if (IsRulesPage) RefreshRules();
-        };
+        Texts.LanguageChanged += OnLanguageChanged;
         AppearanceEditor = new FenceAppearanceViewModel(PreviewAppearance);
         _appearanceSaveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(650) };
         _appearanceSaveTimer.Tick += OnAppearanceSaveTick;
@@ -244,11 +238,31 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (!FlushAppearanceChanges()) return;
         if (SelectedFence is null) return;
-        var removed = SelectedFence;
+        DeleteFenceById(SelectedFence.Id);
+    }
+
+    public void SelectFenceForConfiguration(Guid id)
+    {
+        if (_fences.FirstOrDefault(f => f.Id == id) is { } fence) SelectedFence = fence;
+        Page = AppPage.Fences;
+    }
+
+    public void CreateFenceFromDesktop()
+    {
+        if (CreateCommand.CanExecute(null)) Create();
+    }
+
+    public void DeleteFenceById(Guid id)
+    {
+        if (!_canWrite || _interactionOriginal is not null || _desktop?.IsPresentingTransition == true) return;
+        if (!FlushAppearanceChanges()) return;
+        var removed = _fences.FirstOrDefault(f => f.Id == id);
+        if (removed is null) return;
         var index = _fences.IndexOf(removed);
         if (!TrySave(_fences.Where(fence => fence.Id != removed.Id).ToArray())) return;
         _fences.Remove(removed);
-        SelectedFence = _fences.Count == 0 ? null : _fences[Math.Min(index, _fences.Count - 1)];
+        if (SelectedFence?.Id == removed.Id)
+            SelectedFence = _fences.Count == 0 ? null : _fences[Math.Min(index, _fences.Count - 1)];
     }
 
     private bool TrySave(IReadOnlyCollection<Fence> snapshot)
@@ -412,8 +426,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Error = error;
         return false;
     }
+    private void OnLanguageChanged()
+    {
+        OnPropertyChanged(nameof(Title)); OnPropertyChanged(nameof(ConnectionLabel)); OnPropertyChanged(nameof(IconStatus));
+        Status = ""; // earlier status lines were in the previous language
+        if (IsOverviewPage) RefreshOverview();
+        if (IsRulesPage) RefreshRules();
+    }
     public void Dispose()
     {
+        Texts.LanguageChanged -= OnLanguageChanged;
         _appearanceSaveTimer.Stop();
         _appearanceSaveTimer.Tick -= OnAppearanceSaveTick;
     }

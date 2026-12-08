@@ -40,7 +40,7 @@ public sealed class FenceIconAnimationPlan
         }
     }
     public int Fill(double easedProgress, Span<DesktopIconTarget> targets) => Fill(easedProgress, easedProgress >= 1, targets);
-    public int Fill(double easedProgress, bool finalFrame, Span<DesktopIconTarget> targets, DesktopBounds? content = null)
+    public int Fill(double easedProgress, bool finalFrame, Span<DesktopIconTarget> targets, DesktopBounds? content = null, bool nativeClipping = false)
     {
         if (!double.IsFinite(easedProgress)) throw new ArgumentException("Invalid animation progress.", nameof(easedProgress));
         var progress = Math.Clamp(easedProgress, 0, 1);
@@ -58,8 +58,15 @@ public sealed class FenceIconAnimationPlan
             {
                 var glyph = _glyphOffsets[i];
                 var left = position.X + glyph.X; var top = position.Y + glyph.Y;
-                if (left < viewport.X || top < viewport.Y || left + glyph.Width > viewport.X + viewport.Width ||
-                    top + glyph.Height > viewport.Y + viewport.Height) position = _parking[i].Position;
+                var outside = nativeClipping
+                    // With native in-process IntersectClipRect, partially visible glyphs clip smoothly at the Fence edge;
+                    // park only once the glyph is completely outside the viewport.
+                    ? viewport.Width <= 0 || viewport.Height <= 0 ||
+                      left + glyph.Width <= viewport.X || top + glyph.Height <= viewport.Y ||
+                      left >= viewport.X + viewport.Width || top >= viewport.Y + viewport.Height
+                    : left < viewport.X || top < viewport.Y || left + glyph.Width > viewport.X + viewport.Width ||
+                      top + glyph.Height > viewport.Y + viewport.Height;
+                if (outside) position = _parking[i].Position;
             }
             targets[i] = new(finalFrame ? FinalTargets[i].StableId : _start[i].StableId, position);
         }

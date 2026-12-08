@@ -2,14 +2,17 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using DesktopOrganizer.Core.Desktop;
+using DesktopOrganizer.Core.Localization;
 using DesktopOrganizer.Core.Models;
 using Microsoft.Extensions.Logging;
 
 namespace DesktopOrganizer.Infrastructure.Interop;
 
+public enum FenceContextAction { ToggleCollapse, Configure, CreateNew, Delete }
+
 [SupportedOSPlatform("windows")]
 public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32DesktopHost> logger, string? presentationRecoveryPath = null,
-    ExplorerInteractionTrace? interactionTrace = null) : IDisposable
+    ExplorerInteractionTrace? interactionTrace = null, ILogger<ShellHookBridge>? shellHookLogger = null) : IDisposable
 {
     private const string ClassName = "DesktopOrganizer.FenceSurface", BackgroundClass = "DesktopOrganizer.FenceBackground";
     private static readonly NativeMethods.WindowProc Procedure = WindowProcedure;
@@ -18,8 +21,18 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     private readonly ILogger<Win32DesktopHost> _logger = logger;
     private static readonly Dictionary<nint, (Win32DesktopHost Host, DesktopFenceInput Input)> Inputs = [];
     private static readonly Dictionary<nint, NativeFenceSurface> PaintSurfaces = [];
+    private readonly HashSet<nint> _ownWindows = [];
     private readonly HashSet<nint> _destroying = [];
     private readonly DesktopIconEvents _iconEvents = new(logger, interactionTrace);
+    private readonly ShellHookBridge _shellHook = new(shellHookLogger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<ShellHookBridge>.Instance);
+    private readonly Guid[] _hookFenceIds = new Guid[ShellHookBridge.MaxFences];
+    private int _hookFenceCount;
+    private bool _shellHookEventsWired;
+    public bool ShellHookAttached => _shellHook.IsAttached;
+    public bool QuickHideActive { get; private set; }
+    public event Action? QuickHideRequested;
+    public event Action<Guid, int>? FenceWheelScrolled;
+    public event Action<Guid, FenceContextAction>? FenceContextActionRequested;
     public ExplorerInteractionTrace Trace { get; } = interactionTrace ?? new(Microsoft.Extensions.Logging.Abstractions.NullLogger<ExplorerInteractionTrace>.Instance);
     private IReadOnlyDictionary<string, DesktopIcon> _icons = new Dictionary<string, DesktopIcon>(FenceIconLayout.IdentityComparer);
     private bool _stackingDirty;
@@ -50,26 +63,25 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     public event Action<string>? IconRemoved;
     public event Action<ExplorerPointerEvent>? ExplorerPointer;
     public event Action<DesktopPoint, bool>? HoverPointerMoved;
-    public (DesktopPoint Point, bool OnDesktop) ReadHoverPointer()
+    public event Action? CaptureStarted;
+    internal void NotifyCaptureStarted() => CaptureStarted?.Invoke();
+    public (DesktopPoint Point, bool OnDesktop) ReadHoverPointer() => ReadHoverPointerAt(null);
+    private (DesktopPoint Point, bool OnDesktop) ReadHoverPointerAt(NativeMethods.Point? knownPoint)
     {
-        if (Handles is null || !NativeMethods.IsWindow(Handles.IconList) || NativeMethods.ProcessOf(Handles.IconList) != Handles.ProcessId) return (default, false);
-        var point = GetPointer();
+        if (Handles is null || !NativeMethods.IsWindow(Handles.IconList)) return (default, false);
+        var point = knownPoint ?? GetPointer();
         var target = NativeMethods.WindowFromPoint(point);
-        var onDesktop = target == Handles.IconList || target == Handles.DefView ||
-            _windows.Values.Any(surface => (surface.Frame == target || surface.Background == target) && OwnWindow(target));
+        var onDesktop = target == Handles.IconList || target == Handles.DefView || _ownWindows.Contains(target);
         return (new(point.X, point.Y), onDesktop);
     }
-    private void OnHoverPointerMoved()
+    private void OnHoverPointerMoved(NativeMethods.Point point)
     {
         if (HoverPointerMoved is null) return;
-        var pointer = ReadHoverPointer();
+        var pointer = ReadHoverPointerAt(point);
         HoverPointerMoved.Invoke(pointer.Point, pointer.OnDesktop);
     }
     public bool HasExplorerGesture => _iconEvents.GestureActive;
     public void SetSelectionReader(IDesktopSelectionReader? reader) => _iconEvents.SelectionReader = reader;
-    public bool IsNativeSelection => _iconLayer?.NativeSelection == true;
-    internal void PrepareNativeSelection() => _iconLayer?.BeginNativeSelection();
-    public void FinishNativeSelection() => _iconLayer?.EndNativeSelection();
     public event Action<Fence>? CollapseRequested;
     internal void NotifyCollapse(Fence fence) => CollapseRequested?.Invoke(fence);
     public IconGridMetrics IconMetrics { get; set; } = IconGridMetrics.Default;
@@ -114,7 +126,20 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     public IReadOnlyList<DesktopArea> GetMonitorAreas()
     {
         RequireHost();
-        return DesktopDiagnostics.MonitorAreas();
+        return EnumerateMonitorAreas();
+    }
+    public static IReadOnlyList<DesktopArea> EnumerateMonitorAreas()
+    {
+        using var dpi = new DesktopDpiScope();
+        var areas = new List<DesktopArea>();
+        if (!NativeMethods.EnumDisplayMonitors(0, 0, (nint monitor, nint dc, ref NativeMethods.Rect bounds, nint parameter) =>
+        {
+            var info = new NativeMethods.MonitorInfo { Size = (uint)Marshal.SizeOf<NativeMethods.MonitorInfo>() };
+            if (NativeMethods.GetMonitorInfo(monitor, ref info))
+                areas.Add(new(info.Work.Left, info.Work.Top, info.Work.Right - info.Work.Left, info.Work.Bottom - info.Work.Top));
+            return true;
+        }, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return areas;
     }
     /// <summary>Visible bounds of every other Fence surface, for magnetic edges while one Fence is dragged.</summary>
     internal IReadOnlyList<DesktopBounds> OtherFenceBounds(Guid id)
@@ -141,8 +166,15 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         var found = discovery.Find();
         var lost = false;
         foreach (var surface in _windows.Values) if (!OwnWindow(surface.Frame) || !OwnWindow(surface.Background)) { lost = true; break; }
-        if (found != Handles || lost) { Clear(); _iconLayer?.Dispose(); _iconLayer = null; Handles = found; }
+        if (found != Handles || lost) { Clear(); _shellHook.Detach(); _iconLayer?.Dispose(); _iconLayer = null; Handles = found; }
         if (Handles is null) { _iconEvents.Connect(null); return false; }
+        if (!_shellHookEventsWired)
+        {
+            _shellHookEventsWired = true;
+            _shellHook.QuickHideRequested += () => QuickHideRequested?.Invoke();
+            _shellHook.FenceWheelScrolled += OnShellHookWheel;
+        }
+        if (!_shellHook.IsAttached) _shellHook.TryAttach(Handles);
         _iconLayer ??= new ExplorerIconLayer(Handles, discovery, _logger, presentationRecoveryPath, _probeCompositionEnabled && _windows.Count != 0, Trace);
         _iconEvents.Changed -= OnIconsChanged;
         _iconEvents.Changed += OnIconsChanged;
@@ -169,7 +201,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     }
     public DesktopArea GetArea() => _area;
     public bool Contains(Guid id) => _windows.TryGetValue(id, out var surface) && OwnWindow(surface.Frame) && OwnWindow(surface.Background);
-    public void Update(Fence fence, FenceSurfaceLayout layout, double scale, byte[]? header)
+    public void Update(Fence fence, FenceSurfaceLayout layout, double scale, byte[]? header, ScrollThumbMetrics? scrollThumb = null)
     {
         using var dpi = new DesktopDpiScope(_dpiContext);
         if (!_windows.TryGetValue(fence.Id, out var surface))
@@ -184,9 +216,11 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             }
             catch { if (frame != 0) NativeMethods.DestroyWindow(frame); NativeMethods.DestroyWindow(background); throw; }
             _windows.Add(fence.Id, surface);
+            _ownWindows.Add(frame); _ownWindows.Add(background);
             Inputs.Add(frame, (this, new DesktopFenceInput(this, frame) { Fence = fence, Scale = scale }));
             PaintSurfaces.Add(frame, surface); PaintSurfaces.Add(background, surface);
             _stackingDirty = true;
+            if (QuickHideActive) { NativeMethods.ShowWindow(frame, 0); NativeMethods.ShowWindow(background, 0); }
             _logger.LogInformation("Created desktop Fence {Id}: frame=0x{Frame:X}; background=0x{Background:X}; Parent=0x{Parent:X}", fence.Id, frame, background, SurfaceParent);
         }
         if (!NativeMethods.IsWindow(surface.Frame) || !NativeMethods.IsWindow(surface.Background) ||
@@ -198,7 +232,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             input.Input.Fence = fence; input.Input.Scale = scale;
         }
         AddDamage(surface.Layout);
-        surface.Update(fence, layout, scale, header, GetHover(fence.Id), _area);
+        surface.Update(fence, layout, scale, header, GetHover(fence.Id), _area, scrollThumb: scrollThumb);
         Trace.Mark("Fence.ULW/update");
         AddDamage(layout);
         if (_stackingDirty) EnsureStacking();
@@ -210,6 +244,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         if (!_windows.TryGetValue(id, out var surface)) return;
         if (Inputs.TryGetValue(surface.Frame, out var entry)) entry.Input.Cancel();
         _windows.Remove(id); Inputs.Remove(surface.Frame);
+        _ownWindows.Remove(surface.Frame); _ownWindows.Remove(surface.Background);
         AddDamage(surface.Layout);
         PaintSurfaces.Remove(surface.Frame); PaintSurfaces.Remove(surface.Background);
         if (OwnWindow(surface.Frame) && !_destroying.Contains(surface.Frame)) Check(NativeMethods.DestroyWindow(surface.Frame));
@@ -251,6 +286,107 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     public void SetIcons(IReadOnlyDictionary<string, DesktopIcon> icons)
     {
         _icons = icons;
+    }
+    public void SetQuickHide(bool hidden)
+    {
+        if (QuickHideActive == hidden) return;
+        QuickHideActive = hidden;
+        var cmd = hidden ? 0 : 8; // SW_HIDE : SW_SHOWNA
+        foreach (var surface in _windows.Values)
+        {
+            if (OwnWindow(surface.Frame)) NativeMethods.ShowWindow(surface.Frame, cmd);
+            if (OwnWindow(surface.Background)) NativeMethods.ShowWindow(surface.Background, cmd);
+        }
+        _shellHook.HideAll = hidden;
+        if (!hidden) EnsureStacking();
+        _logger.LogInformation("Desktop Quick-Hide {State}", hidden ? "enabled" : "disabled");
+    }
+    public void SyncShellHook(IReadOnlyList<Fence> fences, IReadOnlyDictionary<string, DesktopIcon> matched,
+        (Guid Id, double Height)? animatedHeight = null, IReadOnlySet<Guid>? scrollableFences = null, bool repaint = false)
+    {
+        if (!_shellHook.IsAttached || Handles is null) return;
+        var count = Math.Min(fences.Count, ShellHookBridge.MaxFences);
+        Span<FenceClipDescriptor> descriptors = stackalloc FenceClipDescriptor[count];
+        Span<byte> rules = stackalloc byte[ShellHookBridge.MaxItems];
+        rules.Clear();
+        var maxIndex = -1;
+        _hookFenceCount = count;
+
+        for (var i = 0; i < count; i++)
+        {
+            var fence = fences[i];
+            _hookFenceIds[i] = fence.Id;
+            var scale = GetScale(fence);
+            var animating = animatedHeight is { } anim && anim.Id == fence.Id;
+            var visibleHeight = animating ? animatedHeight!.Value.Height : FenceInteractionGeometry.VisibleHeight(fence, scale);
+            var header = (int)Math.Ceiling(FenceInteractionGeometry.HeaderHeight * scale);
+            var border = (int)Math.Ceiling(FenceInteractionGeometry.Border * scale);
+            var left = (int)Math.Floor(fence.X + border) - _iconArea.X;
+            var top = (int)Math.Floor(fence.Y + header) - _iconArea.Y;
+            var right = (int)Math.Ceiling(fence.X + fence.Width - border) - _iconArea.X;
+            var bottom = (int)Math.Ceiling(fence.Y + visibleHeight - border) - _iconArea.Y;
+            uint flags = 0;
+            if (fence.IsCollapsed && !animating) flags |= FenceClipDescriptor.FlagCollapsed;
+            if (scrollableFences is not null && scrollableFences.Contains(fence.Id)) flags |= FenceClipDescriptor.FlagScrollable;
+            if (animating) flags |= FenceClipDescriptor.FlagAnimating;
+            descriptors[i] = new() { Left = left, Top = top, Right = Math.Max(left, right), Bottom = Math.Max(top, bottom), Flags = flags };
+
+            var collapsedAndIdle = fence.IsCollapsed && !animating;
+            var rule = collapsedAndIdle ? ShellHookBridge.ItemRuleHidden : (byte)(ShellHookBridge.ItemRuleClipBase + i);
+            foreach (var assigned in fence.Icons)
+            {
+                if (!matched.TryGetValue(assigned.StableId, out var icon)) continue;
+                var idx = icon.Index;
+                if ((uint)idx >= ShellHookBridge.MaxItems) continue;
+                var itemRule = rule;
+                if (!collapsedAndIdle)
+                {
+                    var il = icon.Bounds.X - _iconArea.X;
+                    var it = icon.Bounds.Y - _iconArea.Y;
+                    if (descriptors[i].Right <= descriptors[i].Left || descriptors[i].Bottom <= descriptors[i].Top ||
+                        il + icon.Bounds.Width <= descriptors[i].Left || it + icon.Bounds.Height <= descriptors[i].Top ||
+                        il >= descriptors[i].Right || it >= descriptors[i].Bottom)
+                        itemRule = ShellHookBridge.ItemRuleHidden;
+                }
+                rules[idx] = itemRule;
+                if (idx > maxIndex) maxIndex = idx;
+            }
+        }
+        _shellHook.UpdateState(descriptors, maxIndex >= 0 ? rules[..(maxIndex + 1)] : [], repaint);
+    }
+    private void OnShellHookWheel(int fenceIndex, int delta)
+    {
+        if (fenceIndex >= 0 && fenceIndex < _hookFenceCount)
+            FenceWheelScrolled?.Invoke(_hookFenceIds[fenceIndex], delta);
+    }
+    internal void ShowFenceContextMenu(Fence fence, nint ownerWindow, NativeMethods.Point pointer)
+    {
+        var menu = TrayNative.CreatePopupMenu();
+        if (menu == 0) return;
+        uint selected;
+        try
+        {
+            if (!fence.IsSearch)
+                TrayNative.AppendMenu(menu, 0, 1, fence.IsCollapsed ? Texts.T("Развернуть группу") : Texts.T("Свернуть группу"));
+            TrayNative.AppendMenu(menu, 0, 2, Texts.T("Настроить группу…"));
+            TrayNative.AppendMenu(menu, 0, 3, Texts.T("Создать новую группу"));
+            TrayNative.AppendMenu(menu, 0x800, 0, ""); // MF_SEPARATOR
+            TrayNative.AppendMenu(menu, 0, 4, Texts.T("Удалить группу"));
+            NativeMethods.SetForegroundWindow(ownerWindow);
+            selected = TrayNative.TrackPopupMenu(menu, 0x100 | 2, pointer.X, pointer.Y, 0, ownerWindow, 0);
+            NativeMethods.PostMessage(ownerWindow, 0, 0, 0);
+        }
+        finally { TrayNative.DestroyMenu(menu); }
+
+        var action = selected switch
+        {
+            1 => (FenceContextAction?)FenceContextAction.ToggleCollapse,
+            2 => FenceContextAction.Configure,
+            3 => FenceContextAction.CreateNew,
+            4 => FenceContextAction.Delete,
+            _ => null
+        };
+        if (action is { } chosen) FenceContextActionRequested?.Invoke(fence.Id, chosen);
     }
     public void ReconcileExplorerPresentation()
     {
@@ -377,7 +513,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     }
     private void OnIconRenamed(string before, string after) => IconRenamed?.Invoke(before, after);
     private void OnIconRemoved(string identity) => IconRemoved?.Invoke(identity);
-    public void Dispose() { _iconEvents.Dispose(); Clear(); _iconLayer?.Dispose(); _iconLayer = null; Handles = null; }
+    public void Dispose() { _shellHook.Dispose(); _iconEvents.Dispose(); Clear(); _iconLayer?.Dispose(); _iconLayer = null; Handles = null; }
     private DesktopHandles RequireHost()
     {
         if (Handles is null || !discovery.Validate(Handles)) throw new InvalidOperationException("Desktop host no longer valid.");
