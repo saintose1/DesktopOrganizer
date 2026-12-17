@@ -82,9 +82,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     {
         _icons = icons; _transaction = new(icons); _host = host; _logger = logger; _commit = commit; _recoveryStore = recoveryStore;
         _concealment = icons as IDesktopItemConcealment;
-        // Explorer item WinEvents, Shell change notifications and raw input drive observation.
-        // A full inventory read costs hundreds of cross-process calls, so the idle poll is only a safety net.
-        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
+        // Explorer item WinEvents, Shell change notifications, host environment changes and raw input drive observation.
+        // A full inventory read costs hundreds of cross-process calls, so the idle poll is strictly a low-frequency safety net.
+        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
         _followUp = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
         _followUp.Tick += (_, _) => { _followUp.Stop(); RequestObservation(); };
         _releaseTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(16) };
@@ -93,6 +93,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         _host.IconRenamed += OnIconRenamed;
         _host.IconRemoved += OnIconRemoved;
         _host.ExplorerPointer += OnExplorerPointer;
+        _host.EnvironmentChanged += OnHostEnvironmentChanged;
         _host.SetSelectionReader(icons as IDesktopSelectionReader);
     }
     public void Start() { _timer.Start(); RequestObservation(); }
@@ -166,6 +167,17 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         // re-park immediately instead of waiting for the next release timer tick.
         RequestObservation(_explorerGesture.Phase == ExplorerGesturePhase.PostDropReconciliation
             ? DispatcherPriority.Input : DispatcherPriority.Background);
+    }
+    private void OnHostEnvironmentChanged()
+    {
+        if (_disposed || IsStopping) return;
+        if (_host.Handles is not null)
+        {
+            try { _monitors = _host.GetMonitorAreas(); }
+            catch (Exception error) { _logger.LogDebug(error, "Monitor layout refresh deferred"); }
+            SyncShellHook(repaint: true);
+        }
+        RequestObservation(DispatcherPriority.Input);
     }
     private void OnIconRenamed(string before, string after)
     {
@@ -256,7 +268,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             // Polling observes Explorer, but must never infer a partial drop from individual bounds.
             ApplySnapshot(snapshot); CompleteGesture();
             if (available) await ReparkStrandedAsync(snapshot);
-            if (available) RepairExpandedDrift(snapshot);
+            if (available) RepairExpandedDrift();
             if (available) await AutoSortNewItemsAsync(snapshot);
             if (available) await SettleConcealmentAsync();
             if (available) await ReconcileMembershipAsync(snapshot);
@@ -288,7 +300,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     private bool ExplorerBusy() => _explorerGesture.InProgress || _host.HasExplorerGesture || _host.IsLeftButtonDown || _host.IsExplorerDragging;
     private async Task ReconcileMembershipAsync(DesktopIconSnapshot snapshot)
     {
-        var present = FenceIconLayout.Match(snapshot.Icons);
+        // ApplySnapshot just refreshed _matched from this snapshot; reuse it without re-hashing every icon.
+        var present = _matched;
         // Items this application hid are absent from the view by design, not removed from the desktop.
         var concealed = ConcealedIds();
         var missing = _fences.SelectMany(f => f.Icons).Select(i => i.StableId).Where(id => !present.ContainsKey(id) && !concealed.Contains(id))
@@ -652,6 +665,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         _host.IconRenamed -= OnIconRenamed;
         _host.IconRemoved -= OnIconRemoved;
         _host.ExplorerPointer -= OnExplorerPointer;
+        _host.EnvironmentChanged -= OnHostEnvironmentChanged;
         _timer.Stop(); _timer.Tick -= OnTick; _releaseTimer.Stop(); _releaseTimer.Tick -= OnReleaseTick;
         _followUp.Stop();
         _shutdown.Cancel(); _pending?.Completion?.TrySetCanceled(); _pending?.Dispose(); _pending = null;

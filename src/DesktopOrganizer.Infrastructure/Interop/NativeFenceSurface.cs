@@ -131,6 +131,22 @@ internal sealed class NativeFenceSurface : IDisposable
             {
                 row.Slice(1, width - 2).Fill(bodyPixel);
             }
+            else if (height >= radius * 2 && width > (radius + 1) * 2)
+            {
+                var leftEnd = radius + 1;
+                var rightStart = width - leftEnd;
+                for (var x = 1; x < leftEnd; x++)
+                {
+                    var cov = CornerFillCoverage(x, y, width, height, r, topCorners: false);
+                    if (cov > 0f) row[x] = cov >= 0.999f ? bodyPixel : ScalePremul(bodyPixel, cov);
+                }
+                row.Slice(leftEnd, rightStart - leftEnd).Fill(bodyPixel);
+                for (var x = rightStart; x < width - 1; x++)
+                {
+                    var cov = CornerFillCoverage(x, y, width, height, r, topCorners: false);
+                    if (cov > 0f) row[x] = cov >= 0.999f ? bodyPixel : ScalePremul(bodyPixel, cov);
+                }
+            }
             else
             {
                 for (var x = 1; x < width - 1; x++)
@@ -175,20 +191,38 @@ internal sealed class NativeFenceSurface : IDisposable
                 row[0] = edge;
                 row[width - 1] = edge;
             }
+            else if (height >= radius * 2 && width > (radius + 1) * 2)
+            {
+                var leftEnd = radius + 1;
+                var rightStart = width - leftEnd;
+                for (var x = 0; x < leftEnd; x++)
+                    ApplyFrameCornerPixel(row, x, y, width, height, r, edge);
+                if (y == 0 || y == height - 1)
+                {
+                    var halfEdge = ScalePremul(edge, 0.5f);
+                    for (var x = leftEnd; x < rightStart; x++)
+                        row[x] = BlendOver(row[x], halfEdge);
+                }
+                for (var x = rightStart; x < width; x++)
+                    ApplyFrameCornerPixel(row, x, y, width, height, r, edge);
+            }
             else
             {
                 for (var x = 0; x < width; x++)
-                {
-                    var dist = SignedDistRoundedRect(x + 0.5f, y + 0.5f, width, height, r);
-                    if (dist >= 0.5f) { row[x] = 0; continue; }
-                    var fillCov = Math.Clamp(0.5f - dist, 0f, 1f);
-                    if (fillCov < 0.999f) row[x] = ScalePremul(row[x], fillCov);
-                    // 1px anti-aliased rounded border ring around dist in [-1.0, 0.0]
-                    var strokeCov = Math.Clamp(0.5f - MathF.Abs(dist + 0.5f), 0f, 1f);
-                    if (strokeCov > 0f) row[x] = BlendOver(row[x], ScalePremul(edge, strokeCov));
-                }
+                    ApplyFrameCornerPixel(row, x, y, width, height, r, edge);
             }
         }
+    }
+
+    private static void ApplyFrameCornerPixel(Span<uint> row, int x, int y, int width, int height, float r, uint edge)
+    {
+        var dist = SignedDistRoundedRect(x + 0.5f, y + 0.5f, width, height, r);
+        if (dist >= 0.5f) { row[x] = 0; return; }
+        var fillCov = Math.Clamp(0.5f - dist, 0f, 1f);
+        if (fillCov < 0.999f) row[x] = ScalePremul(row[x], fillCov);
+        // 1px anti-aliased rounded border ring around dist in [-1.0, 0.0]
+        var strokeCov = Math.Clamp(0.5f - MathF.Abs(dist + 0.5f), 0f, 1f);
+        if (strokeCov > 0f) row[x] = BlendOver(row[x], ScalePremul(edge, strokeCov));
     }
 
     private void DrawScrollThumb(int width, int height, int headerHeight, int border, double scale, ScrollThumbMetrics thumb, string textColor)
@@ -226,12 +260,22 @@ internal sealed class NativeFenceSurface : IDisposable
         var outer = radius > 1
             ? NativeMethods.CreateRoundRectRgn(0, 0, layout.Width + 1, layout.Height + 1, radius * 2, radius * 2)
             : NativeMethods.CreateRectRgn(0, 0, layout.Width, layout.Height);
-        var inner = cachedInner == 0 ? NativeMethods.CreateRectRgn(0, 0, 0, 0) : cachedInner;
+        var innerLeft = Math.Min(border, layout.Width);
+        var innerRight = Math.Max(innerLeft, layout.Width - border);
+        var innerTop = _headerHeight;
+        var innerBottom = Math.Max(_headerHeight, layout.Height - border);
+        var hasInner = innerRight > innerLeft && innerBottom > innerTop;
+        var inner = !hasInner ? 0 : cachedInner == 0 ? NativeMethods.CreateRectRgn(0, 0, 0, 0) : cachedInner;
         try
         {
-            if (outer == 0 || inner == 0 || !NativeMethods.SetRectRgn(inner, Math.Min(border, layout.Width), _headerHeight,
-                Math.Max(Math.Min(border, layout.Width), layout.Width - border), Math.Max(_headerHeight, layout.Height - border)) ||
-                NativeMethods.CombineRgn(outer, outer, inner, 4) == 0 || NativeMethods.SetWindowRgn(Frame, outer, false) == 0)
+            if (outer == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (hasInner)
+            {
+                if (inner == 0 || !NativeMethods.SetRectRgn(inner, innerLeft, innerTop, innerRight, innerBottom) ||
+                    NativeMethods.CombineRgn(outer, outer, inner, 4) == 0)
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            if (NativeMethods.SetWindowRgn(Frame, outer, false) == 0)
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             outer = 0;
         }

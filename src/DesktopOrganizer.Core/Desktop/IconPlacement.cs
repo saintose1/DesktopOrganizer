@@ -59,18 +59,55 @@ public static class IconPlacement
         DesktopIconSnapshot after, IReadOnlyList<string> draggedIds, IReadOnlyList<DesktopArea> monitors)
     {
         if (!after.Connected || !after.CanPosition || after.Error is not null || monitors.Count == 0) return [];
-        var previous = FenceIconLayout.Match(before); var current = FenceIconLayout.Match(after.Icons);
-        var dragged = draggedIds.ToHashSet(FenceIconLayout.IdentityComparer);
-        var canonical = Targets(fences, monitors, after.Metrics).ToDictionary(t => t.StableId, t => t.Position, FenceIconLayout.IdentityComparer);
-        bool Visible(DesktopIcon icon) => monitors.Any(m => icon.Bounds.X < m.X + m.Width && icon.Bounds.X + icon.Bounds.Width > m.X &&
-            icon.Bounds.Y < m.Y + m.Height && icon.Bounds.Y + icon.Bounds.Height > m.Y);
-        return fences.Where(f => f.IsCollapsed).SelectMany(f => f.Icons)
-            .Where(i => !dragged.Contains(i.StableId) && current.TryGetValue(i.StableId, out var item) && Visible(item))
-            .Select(i => new DesktopIconTarget(i.StableId,
-                previous.TryGetValue(i.StableId, out var old) && !Visible(old) ? old.Position : canonical[i.StableId])).ToArray();
+        var hasCollapsedIcons = false;
+        foreach (var fence in fences)
+            if (fence.IsCollapsed && !fence.Icons.IsEmpty) { hasCollapsedIcons = true; break; }
+        if (!hasCollapsedIcons) return [];
+
+        var current = FenceIconLayout.Match(after.Icons);
+        var dragged = draggedIds.Count == 0 ? null : draggedIds.ToHashSet(FenceIconLayout.IdentityComparer);
+        Dictionary<string, DesktopIcon>? previous = null;
+        Dictionary<string, DesktopPoint>? canonical = null;
+        List<DesktopIconTarget>? displaced = null;
+        bool Visible(DesktopIcon icon)
+        {
+            for (var i = 0; i < monitors.Count; i++)
+            {
+                var m = monitors[i];
+                if (icon.Bounds.X < m.X + m.Width && icon.Bounds.X + icon.Bounds.Width > m.X &&
+                    icon.Bounds.Y < m.Y + m.Height && icon.Bounds.Y + icon.Bounds.Height > m.Y)
+                    return true;
+            }
+            return false;
+        }
+        foreach (var fence in fences)
+        {
+            if (!fence.IsCollapsed) continue;
+            foreach (var i in fence.Icons)
+            {
+                if (dragged is not null && dragged.Contains(i.StableId)) continue;
+                if (!current.TryGetValue(i.StableId, out var item) || !Visible(item)) continue;
+                previous ??= FenceIconLayout.Match(before);
+                canonical ??= Targets(fences, monitors, after.Metrics).ToDictionary(t => t.StableId, t => t.Position, FenceIconLayout.IdentityComparer);
+                (displaced ??= []).Add(new DesktopIconTarget(i.StableId,
+                    previous.TryGetValue(i.StableId, out var old) && !Visible(old) ? old.Position : canonical[i.StableId]));
+            }
+        }
+        return displaced is null ? [] : displaced.ToArray();
     }
 
-    public static bool AtTargets(DesktopIconSnapshot snapshot, IReadOnlyList<DesktopIconTarget> targets) => snapshot.Connected && snapshot.CanPosition && snapshot.Error is null &&
-        targets.All(t => snapshot.Icons.Any(i => FenceIconLayout.IdentityComparer.Equals(i.StableId, t.StableId) &&
-            Math.Abs(i.Position.X - t.Position.X) + Math.Abs(i.Position.Y - t.Position.Y) <= 2));
+    public static bool AtTargets(DesktopIconSnapshot snapshot, IReadOnlyList<DesktopIconTarget> targets)
+    {
+        if (!snapshot.Connected || !snapshot.CanPosition || snapshot.Error is not null) return false;
+        if (targets.Count == 0) return true;
+        var present = new Dictionary<string, DesktopPoint>(snapshot.Icons.Count, FenceIconLayout.IdentityComparer);
+        foreach (var icon in snapshot.Icons) present[icon.StableId] = icon.Position;
+        foreach (var target in targets)
+        {
+            if (!present.TryGetValue(target.StableId, out var pos) ||
+                Math.Abs(pos.X - target.Position.X) + Math.Abs(pos.Y - target.Position.Y) > 2)
+                return false;
+        }
+        return true;
+    }
 }

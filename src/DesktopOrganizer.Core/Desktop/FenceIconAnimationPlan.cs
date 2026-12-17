@@ -11,9 +11,11 @@ public sealed class FenceIconAnimationPlan
     public IReadOnlyList<DesktopIconTarget> FinalTargets { get; }
     public int Count => _start.Length;
     public FenceIconAnimationPlan(Fence target, IReadOnlyList<DesktopIcon> snapshot, IReadOnlyList<DesktopIconTarget> finalTargets,
-        IReadOnlyList<DesktopArea> monitors, bool startIsCollapsed, IReadOnlyList<DesktopIconTarget> parkingTargets, double headerHeight)
+        IReadOnlyList<DesktopArea> monitors, bool startIsCollapsed, IReadOnlyList<DesktopIconTarget> parkingTargets, double headerHeight,
+        double scrollOffset = 0)
     {
         if (!double.IsFinite(headerHeight) || headerHeight < 0) throw new ArgumentOutOfRangeException(nameof(headerHeight));
+        if (!double.IsFinite(scrollOffset) || scrollOffset < 0) throw new ArgumentOutOfRangeException(nameof(scrollOffset));
         _collapsing = target.IsCollapsed;
         var matched = FenceIconLayout.Match(snapshot);
         var parking = parkingTargets.ToDictionary(i => i.StableId, FenceIconLayout.IdentityComparer);
@@ -22,13 +24,13 @@ public sealed class FenceIconAnimationPlan
         _parking = new DesktopIconTarget[icons.Length]; _glyphOffsets = new DesktopBounds[icons.Length];
         FinalTargets = finalTargets.ToArray();
         var collapseSlide = icons.Length == 0 ? 0 : Math.Clamp(icons.Min(i =>
-            IconPlacement.Normal(target, i).Y + matched[i.StableId].Bounds.Y - matched[i.StableId].Position.Y - target.Y - headerHeight),
+            IconPlacement.Normal(target, i, scrollOffset).Y + matched[i.StableId].Bounds.Y - matched[i.StableId].Position.Y - target.Y - headerHeight),
             0, icons.Max(i => matched[i.StableId].Bounds.Height));
         // Enter from the opening edge so the first row can visibly slide without crossing the header.
         var expandSlide = icons.Length == 0 ? 0 : icons.Max(i => matched[i.StableId].Bounds.Height) / 2;
         for (var i = 0; i < icons.Length; i++)
         {
-            var item = matched[icons[i].StableId]; var normal = IconPlacement.Normal(target, icons[i]);
+            var item = matched[icons[i].StableId]; var normal = IconPlacement.Normal(target, icons[i], scrollOffset);
             if (!parking.TryGetValue(item.StableId, out _parking[i]))
                 throw new ArgumentException("Each animated item requires a parking position.", nameof(parkingTargets));
             // Keep row spacing and the entire glyph below the interactive header.

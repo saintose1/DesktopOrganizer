@@ -71,7 +71,17 @@ public sealed unsafe class ShellHookBridge : IDisposable
     public event Action<int, int>? FenceWheelScrolled;
     public event Action? Detached;
 
-    public bool IsAttached => !_disposed && _state is not null && Volatile.Read(ref _state->Attached) != 0;
+    public bool IsAttached =>
+        !_disposed &&
+        _state is not null &&
+        _handles is { } handles &&
+        NativeMethods.IsWindow(handles.DefView) &&
+        NativeMethods.IsWindow(handles.IconList) &&
+        Volatile.Read(ref _state->Active) != 0 &&
+        Volatile.Read(ref _state->Attached) != 0;
+
+    public bool IsAttachedTo(DesktopHandles handles) => IsAttached && _handles == handles;
+
     public bool HideAll
     {
         get => !_disposed && _state is not null && Volatile.Read(ref _state->HideAll) != 0;
@@ -80,8 +90,9 @@ public sealed unsafe class ShellHookBridge : IDisposable
             if (_disposed || _state is null) return;
             var next = value ? 1u : 0u;
             if (Volatile.Read(ref _state->HideAll) == next) return;
+            BeginStateWrite();
             Volatile.Write(ref _state->HideAll, next);
-            Interlocked.Increment(ref _state->Generation);
+            EndStateWrite();
             RequestRepaint();
         }
     }
@@ -96,7 +107,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
     public bool TryAttach(DesktopHandles handles)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (IsAttached && _handles == handles) return true;
+        if (IsAttachedTo(handles)) return true;
         Detach();
 
         if (!File.Exists(_dllPath))
@@ -110,6 +121,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
             EnsureReceiverWindow();
             EnsureSharedMemory();
 
+            BeginStateWrite();
             _state->Version = ProtocolVersion;
             _state->Magic = ProtocolMagic;
             _state->HostWindow = (ulong)_receiver;
@@ -119,7 +131,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
             _state->FenceCount = 0;
             _state->ItemRuleCount = 0;
             _state->Attached = 0;
-            Interlocked.Increment(ref _state->Generation);
+            EndStateWrite();
 
             if (_module == 0)
             {
@@ -132,15 +144,22 @@ public sealed unsafe class ShellHookBridge : IDisposable
             if (_attachFn(handles.DefView, handles.IconList) == 0)
             {
                 _logger.LogWarning("DesktopOrganizer.ShellHook DO_Attach returned false; falling back to out-of-process mode");
+                Volatile.Write(ref _state->Active, 0);
+                Volatile.Write(ref _state->Attached, 0);
                 return false;
             }
 
-            _handles = handles;
             var attached = Volatile.Read(ref _state->Attached) != 0;
             if (attached)
+            {
+                _handles = handles;
                 _logger.LogInformation("Native Explorer ShellHook attached to DefView=0x{DefView:X}; ListView=0x{List:X}", handles.DefView, handles.IconList);
+            }
             else
+            {
+                Volatile.Write(ref _state->Active, 0);
                 _logger.LogWarning("Native Explorer ShellHook did not confirm attachment; falling back to out-of-process mode");
+            }
             return attached;
         }
         catch (Exception error)
@@ -157,6 +176,17 @@ public sealed unsafe class ShellHookBridge : IDisposable
         var fCount = Math.Min(fences.Length, MaxFences);
         var iCount = Math.Min(itemRules.Length, MaxItems);
 
+        if (!repaint &&
+            Volatile.Read(ref _state->FenceCount) == (uint)fCount &&
+            Volatile.Read(ref _state->ItemRuleCount) == (uint)iCount)
+        {
+            var sameFences = fCount == 0 || MemoryMarshal.AsBytes(fences[..fCount])
+                .SequenceEqual(new ReadOnlySpan<byte>(&_state->Fences, fCount * sizeof(FenceClipDescriptor)));
+            if (sameFences && (iCount == 0 || itemRules[..iCount].SequenceEqual(new ReadOnlySpan<byte>(_state->ItemRules, iCount))))
+                return;
+        }
+
+        BeginStateWrite();
         for (var i = 0; i < fCount; i++)
             _state->Fences[i] = fences[i];
         Volatile.Write(ref _state->FenceCount, (uint)fCount);
@@ -166,9 +196,24 @@ public sealed unsafe class ShellHookBridge : IDisposable
         if (iCount < MaxItems)
             new Span<byte>(_state->ItemRules + iCount, MaxItems - iCount).Clear();
         Volatile.Write(ref _state->ItemRuleCount, (uint)iCount);
+        EndStateWrite();
 
-        Interlocked.Increment(ref _state->Generation);
         if (repaint) RequestRepaint();
+    }
+
+    private void BeginStateWrite()
+    {
+        // Seqlock protocol: odd generation marks a write in progress; even generation marks a consistent snapshot.
+        var gen = Volatile.Read(ref _state->Generation);
+        Volatile.Write(ref _state->Generation, (gen & 1u) != 0 ? gen + 2u : gen + 1u);
+        Thread.MemoryBarrier();
+    }
+
+    private void EndStateWrite()
+    {
+        Thread.MemoryBarrier();
+        var gen = Volatile.Read(ref _state->Generation);
+        Volatile.Write(ref _state->Generation, (gen & 1u) != 0 ? gen + 1u : gen + 2u);
     }
 
     public void RequestRepaint()
@@ -181,7 +226,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
     {
         if (_disposed || _state is null) return default;
         return new(
-            Volatile.Read(ref _state->Attached) != 0,
+            IsAttached,
             Volatile.Read(ref _state->CustomDrawPrePaint),
             Volatile.Read(ref _state->CustomDrawItemPre),
             Volatile.Read(ref _state->CustomDrawSkipped),
@@ -199,6 +244,8 @@ public sealed unsafe class ShellHookBridge : IDisposable
             try { _detachFn(handles.DefView); }
             catch (Exception error) { _logger.LogDebug(error, "ShellHook DO_Detach interrupted"); }
         }
+        // Always clear stale attachment state, including when Explorer crashed and the old DefView HWND is gone.
+        if (_state is not null) Volatile.Write(ref _state->Attached, 0);
         _handles = null;
     }
 

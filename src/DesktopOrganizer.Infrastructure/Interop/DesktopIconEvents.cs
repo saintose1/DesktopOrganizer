@@ -31,6 +31,7 @@ internal sealed class DesktopIconEvents : IDisposable
     private bool _hasHoverPoint;
     private const uint ShellChanged = 0x8003;
     public IDesktopSelectionReader? SelectionReader { get; set; }
+    public int HoverCoalesceMs { get; set; } = 16;
     public bool GestureActive => _desktopPress;
     public event Action? Changed;
     public event Action<string, string>? Renamed;
@@ -81,28 +82,37 @@ internal sealed class DesktopIconEvents : IDisposable
                 var size = (uint)Marshal.SizeOf<NativeMethods.RawInput>();
                 if (NativeMethods.GetRawInputData(lParam, 0x10000003, out var input, ref size, (uint)Marshal.SizeOf<NativeMethods.RawInputHeader>()) != uint.MaxValue && input.Header.Type == 0)
                 {
+                    var buttons = input.Mouse.Buttons;
+                    if (!receiver.ShouldProcessRawMouse(buttons)) return NativeMethods.DefWindowProc(window, message, wParam, lParam);
                     using var dpi = new DesktopDpiScope();
                     // WM_INPUT's queued screen point preserves the press origin even if the cursor has since moved.
                     var point = MouseMessagePoint.Unpack(NativeMethods.GetMessagePos());
-                    receiver.OnRawMouse(input.Mouse.Buttons, point);
-                    receiver.NotifyPointerMoved(input.Mouse.Buttons, point);
+                    receiver.OnRawMouse(buttons, point);
+                    receiver.NotifyPointerMoved(buttons, point);
                 }
             }
             catch (Exception error) { System.Diagnostics.Debug.WriteLine(error); }
         }
         return NativeMethods.DefWindowProc(window, message, wParam, lParam);
     }
+    private bool ShouldProcessRawMouse(ushort buttons)
+    {
+        if (_desktopPress || (buttons & 3) != 0) return true;
+        if (PointerMoved is null) return false;
+        if (buttons != 0) return true;
+        return _lastHoverNotifyAt == 0 || Stopwatch.GetElapsedTime(_lastHoverNotifyAt).TotalMilliseconds >= HoverCoalesceMs;
+    }
     private void NotifyPointerMoved(ushort buttons, NativeMethods.Point point)
     {
         var handler = PointerMoved;
         if (handler is null) return;
         // High-polling mice (up to 1000 Hz) fire WM_INPUT even while another app is active.
-        // Deliver button transitions immediately, and coalesce pure movement to ~60 Hz.
+        // Deliver button transitions immediately, and coalesce pure movement.
         if (buttons == 0)
         {
             if (_hasHoverPoint && point.X == _lastHoverPoint.X && point.Y == _lastHoverPoint.Y) return;
             var now = Stopwatch.GetTimestamp();
-            if (_lastHoverNotifyAt != 0 && Stopwatch.GetElapsedTime(_lastHoverNotifyAt, now).TotalMilliseconds < 16) return;
+            if (_lastHoverNotifyAt != 0 && Stopwatch.GetElapsedTime(_lastHoverNotifyAt, now).TotalMilliseconds < HoverCoalesceMs) return;
             _lastHoverNotifyAt = now;
         }
         else _lastHoverNotifyAt = Stopwatch.GetTimestamp();
@@ -154,7 +164,9 @@ internal sealed class DesktopIconEvents : IDisposable
         if (kind < 0x8000 && !(kind is 0xF or 0x9 && _dragNotified) &&
             window != handles.IconList && window != handles.DefView && window != handles.Progman && window != handles.WorkerW) return;
         // Subscribers enqueue work and do not make Shell/COM calls from the reentrant callback.
-        if (kind == 0x8004) StackingChanged?.Invoke();
+        // Pure Z-order reorder (e.g., Alt-Tab / focus change) only updates Fence stacking, never full icon enumeration.
+        if (kind == 0x8004) { StackingChanged?.Invoke(); return; }
+        if (kind == 0x8) return;
         if (kind == 0xE) NotifyDrag();
         if (kind == 0xF) _trace?.Mark("Explorer.OLE.end");
         if (kind == 0x9 && _dragNotified) _trace?.Mark("Explorer.capture.end");

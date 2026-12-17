@@ -15,8 +15,22 @@ public sealed class FenceAppearanceViewModel(Action<string, FenceAppearance> pre
     private FenceTitleAlignment _alignment;
     private string _textColor = "#FFFFFF", _headerColor = "#2D415A", _bodyColor = "#182742", _borderColor = "#BED2EB", _error = "";
     private double _headerOpacity = 100, _bodyOpacity = FenceAppearance.Default.BodyOpacity, _borderOpacity = 100;
-    private static readonly IReadOnlyList<string> InstalledFonts = Fonts.SystemFontFamilies.Select(f => f.Source).Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
-    public IReadOnlyList<string> FontFamilies => InstalledFonts.Append(FontFamily).Distinct(StringComparer.CurrentCultureIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
+    private static readonly Lazy<IReadOnlyList<string>> InstalledFonts = new(() =>
+        Fonts.SystemFontFamilies.Select(f => f.Source).Order(StringComparer.CurrentCultureIgnoreCase).ToArray());
+    private string? _cachedFontKey;
+    private IReadOnlyList<string>? _cachedFonts;
+    public IReadOnlyList<string> FontFamilies
+    {
+        get
+        {
+            var installed = InstalledFonts.Value;
+            if (installed.Contains(FontFamily, StringComparer.CurrentCultureIgnoreCase)) return installed;
+            if (_cachedFonts is not null && string.Equals(_cachedFontKey, FontFamily, StringComparison.CurrentCultureIgnoreCase))
+                return _cachedFonts;
+            _cachedFontKey = FontFamily;
+            return _cachedFonts = installed.Append(FontFamily).Distinct(StringComparer.CurrentCultureIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
+        }
+    }
     private RelayCommand? _forestPreset;
     public RelayCommand ForestPresetCommand => _forestPreset ??= new(ApplyForestPreset);
     public IReadOnlyList<FenceTitleAlignment> Alignments { get; } = Enum.GetValues<FenceTitleAlignment>();
@@ -41,7 +55,7 @@ public sealed class FenceAppearanceViewModel(Action<string, FenceAppearance> pre
         _loading = true;
         try
         {
-            _fontFamily = InstalledFonts.Contains("Noto Serif", StringComparer.CurrentCultureIgnoreCase) ? "Noto Serif" : "Georgia";
+            _fontFamily = InstalledFonts.Value.Contains("Noto Serif", StringComparer.CurrentCultureIgnoreCase) ? "Noto Serif" : "Georgia";
             _fontSize = "18"; _bold = true; _italic = false; _alignment = FenceTitleAlignment.Left;
             _textColor = "#E4E6D3"; _headerColor = "#14221A"; _headerOpacity = 92;
             _bodyColor = "#14221A"; _bodyOpacity = 85; _borderColor = "#86A35F"; _borderOpacity = 60; _error = "";

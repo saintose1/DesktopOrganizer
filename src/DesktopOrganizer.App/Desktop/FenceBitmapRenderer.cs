@@ -11,6 +11,9 @@ namespace DesktopOrganizer.App.Desktop;
 public sealed class FenceBitmapRenderer
 {
     private readonly Dictionary<Guid, Cache> _cache = [];
+    // Share a single scratch visual and MIL render target across all Fences rather than pinning one GPU surface per Fence.
+    private readonly DrawingVisual _scratchVisual = new();
+    private RenderTargetBitmap? _scratchBitmap;
     public long HeaderRasterizations { get; private set; }
     private static Brush Brush(string hex, double opacity = 100, byte brighten = 0)
     {
@@ -29,9 +32,9 @@ public sealed class FenceBitmapRenderer
         var key = (fence.Name, appearance, layout.Width, height, fence.Width, fence.X - layout.X, fence.Y - layout.Y, scale, fence.IsCollapsed, hover);
         if (!_cache.TryGetValue(fence.Id, out var entry)) { entry = new Cache(); _cache.Add(fence.Id, entry); }
         if (entry.Key == key && entry.Pixels is not null) return entry.Pixels;
-        if (entry.Bitmap is null || entry.Bitmap.PixelWidth != layout.Width || entry.Bitmap.PixelHeight != height)
-            entry.Bitmap = new RenderTargetBitmap(layout.Width, height, 96, 96, PixelFormats.Pbgra32);
-        else entry.Bitmap.Clear();
+        if (_scratchBitmap is null || _scratchBitmap.PixelWidth != layout.Width || _scratchBitmap.PixelHeight != height)
+            _scratchBitmap = new RenderTargetBitmap(layout.Width, height, 96, 96, PixelFormats.Pbgra32);
+        else _scratchBitmap.Clear();
         var header = new FenceHeaderLayout(fence.Width, scale);
         if (entry.Text is null || entry.Name != fence.Name || entry.Appearance != appearance || entry.Scale != scale)
         {
@@ -48,7 +51,7 @@ public sealed class FenceBitmapRenderer
         }
         var text = entry.Text;
         text.MaxTextWidth = Math.Max(1, header.TitleWidth);
-        using (var drawing = entry.Visual.RenderOpen())
+        using (var drawing = _scratchVisual.RenderOpen())
         {
             // Keep native header input even at 0% opacity; alpha 1/255 is visually negligible.
             var opacity = Math.Max(100.0 / 255, appearance.HeaderOpacity);
@@ -81,21 +84,21 @@ public sealed class FenceBitmapRenderer
             drawing.Pop();
             drawing.Pop();
         }
-        entry.Bitmap.Render(entry.Visual);
+        _scratchBitmap.Render(_scratchVisual);
         HeaderRasterizations++;
         var size = checked(layout.Width * height * 4);
         if (entry.Pixels is null || entry.Pixels.Length < size)
-            entry.Pixels = new byte[Math.Max(size, entry.Pixels?.Length * 2 ?? size)];
-        entry.Bitmap.CopyPixels(entry.Pixels, layout.Width * 4, 0);
+            entry.Pixels = new byte[size];
+        _scratchBitmap.CopyPixels(entry.Pixels, layout.Width * 4, 0);
         entry.Key = key;
         return entry.Pixels;
     }
+    /// <summary>Releases the scratch MIL render target while preserving cached header pixel buffers.</summary>
+    public void TrimGraphicsCache() => _scratchBitmap = null;
     public void Remove(Guid id) => _cache.Remove(id);
-    public void Clear() => _cache.Clear();
+    public void Clear() { _cache.Clear(); _scratchBitmap = null; }
     private sealed class Cache
     {
-        public DrawingVisual Visual { get; } = new();
-        public RenderTargetBitmap? Bitmap;
         public FormattedText? Text;
         public string? Name;
         public FenceAppearance? Appearance;

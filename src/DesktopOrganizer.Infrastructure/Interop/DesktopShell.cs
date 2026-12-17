@@ -33,4 +33,10 @@ public static class DesktopShell
         try { type.InvokeMember("MinimizeAll", System.Reflection.BindingFlags.InvokeMethod, null, shell, null); }
         finally { Marshal.FinalReleaseComObject(shell); }
     }
+
+    /// <summary>Advises Windows to trim idle pages from the tray process working set after UI release.</summary>
+    public static void TrimWorkingSet() => SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
+
+    [DllImport("kernel32.dll")] private static extern nint GetCurrentProcess();
+    [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetProcessWorkingSetSize(nint process, nint min, nint max);
 }

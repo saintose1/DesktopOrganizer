@@ -24,14 +24,24 @@ public sealed partial class DesktopIconCoordinator
     /// Items of expanded groups belong in their slots. Explorer can re-add a revealed item late, at its first free
     /// grid cell; one verified layout batch returns such items into their Fence.
     /// </summary>
-    private void RepairExpandedDrift(DesktopIconSnapshot snapshot)
+    private void RepairExpandedDrift()
     {
-        if (Busy() || IsMoving || _pending is not null) return;
-        var present = FenceIconLayout.Match(snapshot.Icons);
-        var drifted = _fences.Where(f => !f.IsCollapsed).SelectMany(f => f.Icons.Select(i => (Fence: f, Icon: i)))
-            .Any(p => present.TryGetValue(p.Icon.StableId, out var icon) &&
-                Math.Abs(icon.Position.X - p.Fence.X - p.Icon.OffsetX) +
-                Math.Abs(icon.Position.Y - (p.Fence.Y + p.Icon.OffsetY - GetScrollOffset(p.Fence.Id))) > 2);
+        if (Busy() || IsMoving || _pending is not null || _matched.Count == 0) return;
+        var present = _matched;
+        var drifted = false;
+        foreach (var fence in _fences)
+        {
+            if (fence.IsCollapsed || fence.Icons.IsEmpty) continue;
+            var scroll = GetScrollOffset(fence.Id);
+            foreach (var assignment in fence.Icons)
+            {
+                if (present.TryGetValue(assignment.StableId, out var icon) &&
+                    Math.Abs(icon.Position.X - fence.X - assignment.OffsetX) +
+                    Math.Abs(icon.Position.Y - (fence.Y + assignment.OffsetY - scroll)) > 2)
+                { drifted = true; break; }
+            }
+            if (drifted) break;
+        }
         if (!drifted) return;
         _host.Trace.Mark("Layout.drift");
         _logger.LogInformation("Returning expanded-group items Explorer placed outside their Fence");

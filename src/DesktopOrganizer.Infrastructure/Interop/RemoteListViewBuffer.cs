@@ -53,11 +53,17 @@ internal sealed class RemoteListViewBuffer : IDisposable
         if (!_process.IsClosed)
         {
             if (!VirtualFreeEx(_process, _memory, 0, 0x8000))
-                _logger.LogWarning("Could not release desktop read buffer; Win32 error={Error}", Marshal.GetLastWin32Error());
+            {
+                var error = Marshal.GetLastWin32Error();
+                var exited = GetExitCodeProcess(_process, out var exitCode) && exitCode != 259; // STILL_ACTIVE
+                if (!exited)
+                    _logger.LogWarning("Could not release desktop read buffer; Win32 error={Error}", error);
+            }
             _process.Dispose();
         }
     }
     [DllImport("kernel32.dll", SetLastError = true)] private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetExitCodeProcess(SafeProcessHandle process, out uint exitCode);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool IsWow64Process(SafeProcessHandle process, out bool wow64);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern nint VirtualAllocEx(SafeProcessHandle process, nint address, nuint size, uint allocation, uint protection);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool VirtualFreeEx(SafeProcessHandle process, nint address, nuint size, uint type);

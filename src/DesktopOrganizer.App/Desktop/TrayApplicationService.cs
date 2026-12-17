@@ -49,10 +49,12 @@ public sealed class TrayApplicationService : IDisposable
         _tray.Start(); // A usable tray icon is required before intercepting Close.
         _tray.OpenRequested += OnOpen;
         _tray.ExitRequested += OnExit;
+        if (_window is null) _viewModel.SetViewOpen(false);
     }
     public void ShowWindow() => _lifetime.Open();
     private void Show()
     {
+        _viewModel.SetViewOpen(true);
         if (_window is null)
         {
             _window = _createWindow();
@@ -82,10 +84,12 @@ public sealed class TrayApplicationService : IDisposable
     {
         if (sender is MainWindow window) { window.Closing -= OnClosing; window.Closed -= OnClosed; window.DataContext = null; }
         _window = null; _releasing = false;
+        _viewModel.SetViewOpen(false);
         if (Application.Current is { } app && ReferenceEquals(app.MainWindow, sender)) app.MainWindow = null;
-        // One compacting collection when the window is released, so the tray process gives the memory back.
+        // One compacting collection + working-set trim when the window is released, so the tray process gives memory back.
         GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        DesktopShell.TrimWorkingSet();
         _logger.LogInformation("Settings window released to tray; managed heap {Megabytes:N0} MB", GC.GetTotalMemory(false) / 1048576.0);
     }
     private void OnOpen() => _lifetime.Open();

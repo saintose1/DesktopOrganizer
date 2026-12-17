@@ -80,11 +80,12 @@ public static class FenceIconLayout
     }
     public static Dictionary<string, DesktopIcon> Match(IReadOnlyList<DesktopIcon> icons)
     {
-        var result = new Dictionary<string, DesktopIcon>(IdentityComparer);
-        var ambiguous = new HashSet<string>(IdentityComparer);
+        var result = new Dictionary<string, DesktopIcon>(icons.Count, IdentityComparer);
+        HashSet<string>? ambiguous = null;
         foreach (var icon in icons)
-            if (!result.TryAdd(icon.StableId, icon)) ambiguous.Add(icon.StableId);
-        foreach (var key in ambiguous) result.Remove(key);
+            if (!result.TryAdd(icon.StableId, icon)) (ambiguous ??= new(IdentityComparer)).Add(icon.StableId);
+        if (ambiguous is not null)
+            foreach (var key in ambiguous) result.Remove(key);
         return result;
     }
 

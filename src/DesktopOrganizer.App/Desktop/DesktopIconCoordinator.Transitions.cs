@@ -37,7 +37,8 @@ public sealed partial class DesktopIconCoordinator
         var final = IconPlacement.Targets(proposed, _monitors, Metrics, target.Id, _scrollOffsets).Where(t => _matched.ContainsKey(t.StableId)).ToArray();
         var parked = proposed.Select(f => f.Id == target.Id && !f.IsCollapsed ? f.ToggleCollapsed() : f).ToArray();
         var plan = new FenceIconAnimationPlan(target, snapshot.Icons, final, _monitors, startIsCollapsed,
-            IconPlacement.Targets(parked, _monitors, Metrics, target.Id), FenceInteractionGeometry.HeaderHeight * _host.GetScale(target));
+            IconPlacement.Targets(parked, _monitors, Metrics, target.Id), FenceInteractionGeometry.HeaderHeight * _host.GetScale(target),
+            scrollOffset: GetScrollOffset(target.Id));
         if (plan.Count == 0) return null;
         var shell = await positioner.BeginAnimationAsync(plan.InitialTargets, plan.FinalTargets, _shutdown.Token);
         return new AnimatedTransition(this, target.Id, proposed, plan, shell);

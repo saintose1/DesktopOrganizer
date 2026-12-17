@@ -45,7 +45,7 @@ internal sealed class DesktopFenceInput(Win32DesktopHost host, nint window)
                 if (!Active && host.InteractionEnabled && Fence is not null)
                 {
                     var pt = host.GetPointer();
-                    if (Hit(pt) is FenceHit.Header or FenceHit.Collapse) host.ShowFenceContextMenu(Fence, window, pt);
+                    if (Hit(pt) is FenceHit.Header or FenceHit.Collapse) host.ShowFenceContextMenu(Fence, pt);
                 }
                 return true;
             case 0x215: // WM_CAPTURECHANGED

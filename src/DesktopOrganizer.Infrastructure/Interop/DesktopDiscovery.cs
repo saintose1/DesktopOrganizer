@@ -66,8 +66,10 @@ public sealed class DesktopDiscovery(ILogger<DesktopDiscovery> logger)
             handles.Host != handles.DefView || NativeMethods.GetParent(handles.IconList) != handles.DefView)
             return false;
         var parent = NativeMethods.GetParent(handles.DefView);
-        return (parent == handles.Progman || (parent == handles.WorkerW && Matches(parent, "WorkerW", handles.ProcessId))) &&
-               NativeMethods.IsWindowVisible(handles.Host);
+        var expectedParent = handles.WorkerW != 0
+            ? (Matches(handles.WorkerW, "WorkerW", handles.ProcessId) ? handles.WorkerW : 0)
+            : handles.Progman;
+        return expectedParent != 0 && parent == expectedParent && NativeMethods.IsWindowVisible(handles.Host);
     }
 
     private DesktopHandles? Disconnected()

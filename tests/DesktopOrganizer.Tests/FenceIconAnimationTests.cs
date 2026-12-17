@@ -179,4 +179,23 @@ public sealed class FenceIconAnimationTests
         Assert.Equal(parked, buffer);
         Assert.False(expand.CanFinishParking(buffer));
     }
+
+    [Fact]
+    public void ScrolledFenceAnimationUsesScrolledBaselineWithoutJumping()
+    {
+        var (expanded, snapshot) = Seed(1, false);
+        var scrollOffset = 60.0;
+        var scrolled = snapshot.Select(i => i with
+        {
+            Position = new(i.Position.X, i.Position.Y - scrollOffset),
+            Bounds = i.Bounds with { Y = i.Bounds.Y - scrollOffset }
+        }).ToArray();
+        var collapsed = expanded.ToggleCollapsed();
+        var parked = IconPlacement.Targets([collapsed], Monitors, IconGridMetrics.Default);
+        var plan = new FenceIconAnimationPlan(collapsed, scrolled, parked, Monitors, false, parked, 54, scrollOffset);
+        var buffer = new DesktopIconTarget[1];
+        plan.Fill(0.5, false, buffer);
+        Assert.True(buffer[0].Position.Y <= scrolled[0].Position.Y);
+        Assert.True(buffer[0].Position.Y < snapshot[0].Position.Y - 30);
+    }
 }

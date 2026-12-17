@@ -44,6 +44,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private int _gestureIndex;
     private long _lastEditorUpdate;
     private bool _started, _disposed, _reconciling;
+    private bool _surfacesDirty = true;
     private bool _interactionAllowed = true;
     private PresentationPhase _phase;
     public bool IsPresentingTransition => _phase == PresentationPhase.Transition;
@@ -89,7 +90,9 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         _host.QuickHideRequested += OnQuickHideRequested;
         _host.FenceWheelScrolled += OnFenceWheelScrolled;
         _host.FenceContextActionRequested += OnFenceContextAction;
+        _host.EnvironmentChanged += OnHostEnvironmentChanged;
     }
+    private void OnHostEnvironmentChanged() => _surfacesDirty = true;
     private void OnQuickHideRequested()
     {
         if (_disposed || _phase != PresentationPhase.Idle) return;
@@ -128,6 +131,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         foreach (var removed in _hoverStates.Keys.Except(_fences.Select(f => f.Id)).ToArray()) _hoverStates.Remove(removed);
         _indices.Clear();
         for (var i = 0; i < _fences.Length; i++) _indices[_fences[i].Id] = i;
+        _surfacesDirty = true;
         if (_started) Reconcile(discover: false);
         _icons?.SetFences(DisplayFences());
         RefreshHoverPointer();
@@ -253,6 +257,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             if (_icons is not null) _icons.InteractionActive = false;
             _host.InteractionEnabled = _interactionAllowed;
             ConnectionChanged?.Invoke(this, EventArgs.Empty);
+            _surfacesDirty = true;
             Reconcile(discover: false); RefreshHoverPointer();
         }
     }
@@ -261,7 +266,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     {
         if (_phase != PresentationPhase.Idle || !_indices.TryGetValue(id, out var index) || !_rendered.TryGetValue(id, out var state)) return;
         try { RenderFence(DisplayFence(_fences[index]), _host.GetArea(), state.Scale); }
-        catch (Exception exception) { _logger.LogWarning(exception, "Desktop hover interrupted"); Reconcile(); }
+        catch (Exception exception) { _logger.LogWarning(exception, "Desktop hover interrupted"); _surfacesDirty = true; Reconcile(); }
     }
     private void OnInteraction(object? sender, FenceInteractionEventArgs args)
     {
@@ -335,6 +340,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             // A ViewModel save failure can replace the durable model with the original
             // while callbacks are gated. Restore its icons before resuming observation.
             if (!_disposed && _fences.Any(f => _rendered.TryGetValue(f.Id, out var state) && state.Fence != DisplayFence(f))) _icons?.SetFences(DisplayFences());
+            _surfacesDirty = true;
             Reconcile(discover: false);
             RefreshHoverPointer();
         }
@@ -384,6 +390,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             _animatedHeight = null;
             _phase = PresentationPhase.Idle; if (_icons is not null) _icons.InteractionActive = false;
             _host.InteractionEnabled = _interactionAllowed; ConnectionChanged?.Invoke(this, EventArgs.Empty);
+            _surfacesDirty = true;
             Reconcile(discover: false);
             RefreshHoverPointer();
         }
@@ -496,7 +503,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             }
             if (!_host.HasActiveInteraction && _preview is null) _inputTimer.Stop();
         }
-        catch (Exception exception) { _logger.LogWarning(exception, "Desktop input interrupted"); Reconcile(); }
+        catch (Exception exception) { _logger.LogWarning(exception, "Desktop input interrupted"); _surfacesDirty = true; Reconcile(); }
     }
     public void ShowDesktop()
     {
@@ -542,11 +549,16 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         {
             if ((discover && !_host.Connect()) || _host.Handles is null)
             {
-                _rendered.Clear(); _renderer.Clear();
+                _rendered.Clear(); _renderer.Clear(); _surfacesDirty = true;
                 Publish(new(false, 0, _host.Diagnostics, "No validated desktop host; retrying", _icons?.Status ?? "")); return;
             }
+            // Fast path for the 2s health tick when Explorer handles, desktop geometry, and all surfaces are unchanged.
+            if (!_surfacesDirty && Connection.Connected && _lastError is null) return;
             var area = _host.GetArea();
-            var visible = new HashSet<Guid>();
+            // During fullscreen Alt-Tab, display mode changes, or lock screen, Explorer can transiently
+            // report an empty client rect; keep existing surfaces rather than tearing them down and recreating.
+            if (area.Width <= 0 || area.Height <= 0) return;
+            var visible = new HashSet<Guid>(_fences.Length);
             foreach (var fence in _fences)
             {
                 var scale = _host.GetScale(fence);
@@ -560,7 +572,9 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
                 _host.Remove(removed); _rendered.Remove(removed); _renderer.Remove(removed);
             }
             _lastError = null;
+            _surfacesDirty = false;
             _host.FlushDamage();
+            _renderer.TrimGraphicsCache();
             Publish(new(true, _host.SurfaceCount, _host.Handles!.ToString(), IconStatus: _icons?.Status ?? ""));
         }
         catch (Exception exception)
@@ -568,7 +582,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             if (_lastError != exception.Message) _logger.LogError(exception, "Desktop surfaces unavailable; retrying");
             _lastError = exception.Message;
             try { _host.Clear(); } catch (Exception cleanupError) { _logger.LogWarning(cleanupError, "Desktop cleanup failed"); }
-            _rendered.Clear(); _renderer.Clear();
+            _rendered.Clear(); _renderer.Clear(); _surfacesDirty = true;
             Publish(new(false, 0, _host.Diagnostics, exception.Message, _icons?.Status ?? ""));
         }
         finally { _reconciling = false; }
@@ -596,6 +610,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         _host.QuickHideRequested -= OnQuickHideRequested;
         _host.FenceWheelScrolled -= OnFenceWheelScrolled;
         _host.FenceContextActionRequested -= OnFenceContextAction;
+        _host.EnvironmentChanged -= OnHostEnvironmentChanged;
         if (_icons is not null) { _icons.StatusChanged -= OnIconStatusChanged; _icons.FramePresented -= OnFramePresented; _icons.GestureSettled -= RefreshHoverPointer; }
         _disposed = true; _rendered.Clear(); _renderer.Clear();
     }

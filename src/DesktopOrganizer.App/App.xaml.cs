@@ -94,7 +94,8 @@ public partial class App : Application
 
             var tray = _host.Services.GetRequiredService<TrayApplicationService>();
             tray.Start();
-            if (!bool.TryParse(builder.Configuration["StartInTray"], out var startInTray) || !startInTray) tray.ShowWindow();
+            var startInTray = bool.TryParse(builder.Configuration["StartInTray"], out var trayOnly) && trayOnly;
+            if (!startInTray) tray.ShowWindow();
             // --NoDesktop=true opens only the window (GUI checks next to a running instance never touch Explorer).
             if (!bool.TryParse(builder.Configuration["NoDesktop"], out var noDesktop) || !noDesktop)
             {
@@ -106,6 +107,14 @@ public partial class App : Application
                 desktop.CreateFenceRequested += () => Dispatcher.BeginInvoke(new Action(() => vm.CreateFenceFromDesktop()));
                 desktop.DeleteFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => vm.DeleteFenceById(id)));
                 desktop.Start();
+            }
+            if (startInTray)
+            {
+                _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
+                {
+                    GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+                    DesktopShell.TrimWorkingSet();
+                }));
             }
             _logger.LogInformation("DesktopOrganizer started");
         }

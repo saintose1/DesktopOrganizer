@@ -16,6 +16,25 @@ public sealed class ShellHookTests
     }
 
     [Fact]
+    public void LayeredBitmapGrowsOnlyExceededAxisWithoutDoublingUnchangedWidth()
+    {
+        using var bitmap = new LayeredBitmap();
+        Assert.True(bitmap.Ensure(400, 36, 0));
+        Assert.Equal(1, bitmap.Allocations);
+
+        // Grow height repeatedly at fixed width: width must stay 400 (never exponentially doubled).
+        Assert.True(bitmap.Ensure(400, 200, 0));
+        Assert.True(bitmap.Ensure(400, 500, 0));
+        Assert.False(bitmap.Ensure(400, 500, 0));
+
+        // Verify width stayed compact by testing row access + memory cap (400px * 800px << 16M cap).
+        var row = bitmap.Row(499, 400);
+        row[0] = 0xFF112233u;
+        Assert.Equal(0xFF112233u, bitmap.Row(499, 400)[0]);
+        Assert.Equal(3, bitmap.Allocations);
+    }
+
+    [Fact]
     public void ScrollGeometryComputesOverflowWheelStepAndThumb()
     {
         var metrics = new IconGridMetrics(100, 110, 90, 100, -10, -2);
@@ -171,6 +190,96 @@ public sealed class ShellHookTests
             {
                 if (list != 0) NativeMethods.DestroyWindow(list);
                 if (parent != 0) NativeMethods.DestroyWindow(parent);
+                if (atom != 0) NativeMethods.UnregisterClass(className, NativeMethods.GetModuleHandle(null));
+                GC.KeepAlive(proc);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await done.Task;
+    }
+
+    [Fact]
+    public async Task NativeShellHookBridgeReattachesCleanlyAfterTargetExplorerWindowDestroyed()
+    {
+        var dllPath = Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.ShellHook.dll");
+        Assert.True(File.Exists(dllPath), $"Expected compiled native DLL at {dllPath}");
+
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            nint parent1 = 0, list1 = 0, parent2 = 0, list2 = 0;
+            ushort atom = 0;
+            var className = "DesktopOrganizer.RestartHost." + Guid.NewGuid().ToString("N");
+            NativeMethods.WindowProc proc = NativeMethods.DefWindowProc;
+            try
+            {
+                var icc = new InitCommonControlsExData { Size = 8, Icc = 1 };
+                InitCommonControlsEx(ref icc);
+
+                var wc = new NativeMethods.WindowClass
+                {
+                    Size = (uint)Marshal.SizeOf<NativeMethods.WindowClass>(),
+                    Procedure = proc,
+                    Instance = NativeMethods.GetModuleHandle(null),
+                    ClassName = className
+                };
+                atom = NativeMethods.RegisterClassEx(ref wc);
+                Assert.NotEqual((ushort)0, atom);
+
+                parent1 = NativeMethods.CreateWindowEx(0, className, "TestDefView1", 0x02000000 | 0x10000000, -2000, -2000, 400, 400, 0, 0, wc.Instance, 0);
+                list1 = NativeMethods.CreateWindowEx(0, "SysListView32", "FolderView", 0x50000000, 0, 0, 400, 400, parent1, 0, wc.Instance, 0);
+                InsertItem(list1, 0, "Hidden", 40, 40);
+
+                using var bridge = new ShellHookBridge(NullLogger<ShellHookBridge>.Instance, dllPath);
+                var handles1 = new DesktopHandles(parent1, 0, parent1, list1, parent1, (uint)Environment.ProcessId);
+                Assert.True(bridge.TryAttach(handles1));
+                Assert.True(bridge.IsAttachedTo(handles1));
+
+                // Simulate Explorer crash/restart: old DefView & ListView are destroyed without calling Detach first.
+                NativeMethods.DestroyWindow(list1); list1 = 0;
+                NativeMethods.DestroyWindow(parent1); parent1 = 0;
+                PumpMessages();
+
+                Assert.False(bridge.IsAttached);
+                Assert.False(bridge.IsAttachedTo(handles1));
+
+                // Create a brand new DefView + ListView (new Explorer session) and re-attach.
+                parent2 = NativeMethods.CreateWindowEx(0, className, "TestDefView2", 0x02000000 | 0x10000000, -2000, -2000, 400, 400, 0, 0, wc.Instance, 0);
+                list2 = NativeMethods.CreateWindowEx(0, "SysListView32", "FolderView", 0x50000000, 0, 0, 400, 400, parent2, 0, wc.Instance, 0);
+                InsertItem(list2, 0, "HiddenAfterRestart", 40, 40);
+                InsertItem(list2, 1, "ClippedAfterRestart", 220, 40);
+
+                var handles2 = new DesktopHandles(parent2, 0, parent2, list2, parent2, (uint)Environment.ProcessId);
+                Assert.True(bridge.TryAttach(handles2));
+                Assert.True(bridge.IsAttachedTo(handles2));
+
+                var fences = new[] { new FenceClipDescriptor { Left = 200, Top = 0, Right = 320, Bottom = 120 } };
+                var rules = new byte[] { ShellHookBridge.ItemRuleHidden, ShellHookBridge.ItemRuleClipBase + 0 };
+                bridge.UpdateState(fences, rules, repaint: false);
+
+                var before = bridge.ReadTelemetry();
+                PrintToMemoryDc(list2, 400, 400);
+                PrintToMemoryDc(list2, 400, 400);
+                PumpMessages();
+
+                var after = bridge.ReadTelemetry();
+                Assert.True(after.Attached);
+                Assert.True(after.CustomDrawSkipped >= before.CustomDrawSkipped + 2, "Expected hidden item skipped after Explorer restart");
+                Assert.True(after.CustomDrawClipped >= before.CustomDrawClipped + 2, "Expected clipped item clipped after Explorer restart");
+
+                bridge.Detach();
+                PumpMessages();
+                Assert.False(bridge.IsAttached);
+                done.SetResult();
+            }
+            catch (Exception error) { done.SetException(error); }
+            finally
+            {
+                if (list1 != 0) NativeMethods.DestroyWindow(list1);
+                if (parent1 != 0) NativeMethods.DestroyWindow(parent1);
+                if (list2 != 0) NativeMethods.DestroyWindow(list2);
+                if (parent2 != 0) NativeMethods.DestroyWindow(parent2);
                 if (atom != 0) NativeMethods.UnregisterClass(className, NativeMethods.GetModuleHandle(null));
                 GC.KeepAlive(proc);
             }

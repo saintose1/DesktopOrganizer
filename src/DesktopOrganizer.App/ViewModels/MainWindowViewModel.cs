@@ -25,6 +25,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly SharedShortcutMigration? _sharedShortcuts;
     private Fence? _interactionOriginal;
     private bool _updatingFromDesktop;
+    private bool _isViewOpen = true;
     private AppPage _page = AppPage.Overview;
     private Fence? _appearanceOriginal;
     private readonly DispatcherTimer _appearanceSaveTimer;
@@ -145,22 +146,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _fences.CollectionChanged += (_, _) =>
         {
             if (!_updatingFromDesktop) _desktop?.SetFences(_fences.ToArray());
-            if (IsOverviewPage) RefreshOverview();
-            if (IsRulesPage) RefreshRules();
+            if (_isViewOpen)
+            {
+                if (IsOverviewPage) RefreshOverview();
+                if (IsRulesPage) RefreshRules();
+            }
             OnPropertyChanged(nameof(HasSharedShortcuts));
         };
-        if (_desktop is not null) _desktop.ConnectionChanged += (_, _) =>
+        if (_desktop is not null)
         {
-            OnPropertyChanged(nameof(DesktopStatus));
-            OnPropertyChanged(nameof(ConnectionLabel));
-            OnPropertyChanged(nameof(IsDesktopConnected));
-            OnPropertyChanged(nameof(DesktopDiagnostics));
-            OnPropertyChanged(nameof(IconStatus));
-            ShowDesktopCommand.NotifyCanExecuteChanged();
-            NotifyInteractionCommands();
-        };
-        if (_desktop is not null) _desktop.Interaction += OnDesktopInteraction;
-        if (_desktop is not null) _desktop.StateChangeRequested += OnDesktopStateChange;
+            _desktop.ConnectionChanged += OnDesktopConnectionChanged;
+            _desktop.Interaction += OnDesktopInteraction;
+            _desktop.StateChangeRequested += OnDesktopStateChange;
+        }
         SelectedFence = _fences.FirstOrDefault();
         RefreshOverview();
         Status = Texts.F("Загружено групп: {0}. Изменения сохраняются автоматически.", _fences.Count);
@@ -201,6 +199,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         catch (ArgumentException exception) { Error = exception.Message; return; }
         var index = _fences.IndexOf(SelectedFence);
+        if (index < 0) return;
         var snapshot = _fences.ToArray();
         snapshot[index] = replacement;
         if (!TrySave(snapshot)) return;
@@ -229,7 +228,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         var wasSelected = SelectedFence?.Id == target.Id;
         _fences[index] = replacement;
         if (wasSelected) SelectedFence = replacement;
-        _desktop?.SetFences(_fences.ToArray());
         Status = replacement.AutoSort.IsEmpty ? Texts.T("Авто-сортировка выключена.") : Texts.T("Новые подходящие файлы будут попадать в эту группу.");
         return true;
     }
@@ -426,16 +424,50 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Error = error;
         return false;
     }
+    public void SetViewOpen(bool open)
+    {
+        if (_isViewOpen == open) return;
+        _isViewOpen = open;
+        if (open)
+        {
+            if (IsOverviewPage) RefreshOverview();
+            else if (IsRulesPage) RefreshRules();
+        }
+        else
+        {
+            _desktopNames = [];
+            RulePreview.Clear();
+        }
+    }
+    private void OnDesktopConnectionChanged(object? sender, EventArgs args)
+    {
+        OnPropertyChanged(nameof(DesktopStatus));
+        OnPropertyChanged(nameof(ConnectionLabel));
+        OnPropertyChanged(nameof(IsDesktopConnected));
+        OnPropertyChanged(nameof(DesktopDiagnostics));
+        OnPropertyChanged(nameof(IconStatus));
+        ShowDesktopCommand.NotifyCanExecuteChanged();
+        NotifyInteractionCommands();
+    }
     private void OnLanguageChanged()
     {
         OnPropertyChanged(nameof(Title)); OnPropertyChanged(nameof(ConnectionLabel)); OnPropertyChanged(nameof(IconStatus));
         Status = ""; // earlier status lines were in the previous language
-        if (IsOverviewPage) RefreshOverview();
-        if (IsRulesPage) RefreshRules();
+        if (_isViewOpen)
+        {
+            if (IsOverviewPage) RefreshOverview();
+            if (IsRulesPage) RefreshRules();
+        }
     }
     public void Dispose()
     {
         Texts.LanguageChanged -= OnLanguageChanged;
+        if (_desktop is not null)
+        {
+            _desktop.ConnectionChanged -= OnDesktopConnectionChanged;
+            _desktop.Interaction -= OnDesktopInteraction;
+            _desktop.StateChangeRequested -= OnDesktopStateChange;
+        }
         _appearanceSaveTimer.Stop();
         _appearanceSaveTimer.Tick -= OnAppearanceSaveTick;
     }

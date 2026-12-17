@@ -3,6 +3,9 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <stdint.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #include "ShellHookProtocol.h"
 
 namespace {
@@ -22,13 +25,22 @@ HANDLE g_shmHandle = nullptr;
 DoShellHookState* g_state = nullptr;
 bool g_subclassed = false;
 HMODULE g_pinnedModule = nullptr;
+volatile LONG g_activeCallbacks = 0;
 
-// Per-item clip state during a single sequential WM_PAINT/NM_CUSTOMDRAW pass on Explorer's UI thread:
-int g_savedDc = 0;
-DWORD_PTR g_clippedItem = static_cast<DWORD_PTR>(-1);
+struct SubclassCallGuard {
+    SubclassCallGuard() { InterlockedIncrement(&g_activeCallbacks); }
+    ~SubclassCallGuard() { InterlockedDecrement(&g_activeCallbacks); }
+};
 
-// Host-side temporary bootstrap hook handle:
-HHOOK g_bootstrapHook = nullptr;
+// Nested-paint-safe per-HDC clip stack on Explorer's UI thread (protects against nested WM_PRINTCLIENT / Alt-Tab thumbnails):
+struct SavedDcEntry {
+    HDC hdc;
+    int savedDc;
+    DWORD_PTR item;
+};
+constexpr int kMaxDcStack = 4;
+SavedDcEntry g_dcStack[kMaxDcStack]{};
+int g_dcStackDepth = 0;
 
 inline void AtomicInc(volatile uint32_t* target) {
     InterlockedIncrement(reinterpret_cast<volatile LONG*>(target));
@@ -36,6 +48,121 @@ inline void AtomicInc(volatile uint32_t* target) {
 
 inline void AtomicSet(volatile uint32_t* target, uint32_t value) {
     InterlockedExchange(reinterpret_cast<volatile LONG*>(target), static_cast<LONG>(value));
+}
+
+inline uint32_t LoadAcquire(const volatile uint32_t* target) {
+#if defined(_MSC_VER)
+    uint32_t value = *target;
+    _ReadBarrier();
+    return value;
+#else
+    return __atomic_load_n(target, __ATOMIC_ACQUIRE);
+#endif
+}
+
+inline void AcquireFence() {
+#if defined(_MSC_VER)
+    _ReadBarrier();
+#else
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+}
+
+void PushClipDc(HDC hdc, int savedDc, DWORD_PTR item) {
+    if (g_dcStackDepth < kMaxDcStack) {
+        g_dcStack[g_dcStackDepth++] = { hdc, savedDc, item };
+    }
+}
+
+void RestoreClipDc(HDC hdc, bool matchItem, DWORD_PTR item) {
+    for (int i = g_dcStackDepth - 1; i >= 0; --i) {
+        if (g_dcStack[i].hdc == hdc && (!matchItem || g_dcStack[i].item == item)) {
+            RestoreDC(hdc, g_dcStack[i].savedDc);
+            for (int j = i; j < g_dcStackDepth - 1; ++j) {
+                g_dcStack[j] = g_dcStack[j + 1];
+            }
+            --g_dcStackDepth;
+            if (matchItem) return;
+        }
+    }
+}
+
+bool TryReadItemDrawRule(uint32_t idx, bool& outHideAll, uint8_t& outRule, DoFenceClipRect& outClip, bool& outHasClip) {
+    outHideAll = false;
+    outRule = DO_ITEM_NORMAL;
+    outHasClip = false;
+    if (!g_state) return false;
+
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        uint32_t gen1 = LoadAcquire(&g_state->generation);
+        if ((gen1 & 1u) != 0) {
+            YieldProcessor();
+            continue;
+        }
+
+        bool hideAll = LoadAcquire(&g_state->hideAll) != 0;
+        uint8_t rule = DO_ITEM_NORMAL;
+        DoFenceClipRect clip{};
+        bool hasClip = false;
+
+        if (!hideAll) {
+            uint32_t ruleCount = LoadAcquire(&g_state->itemRuleCount);
+            if (ruleCount > DO_MAX_ITEMS) ruleCount = DO_MAX_ITEMS;
+            if (idx < ruleCount) {
+                rule = g_state->itemRules[idx];
+                if (rule >= DO_ITEM_CLIP_BASE) {
+                    uint32_t fenceIdx = static_cast<uint32_t>(rule - DO_ITEM_CLIP_BASE);
+                    uint32_t fenceCount = LoadAcquire(&g_state->fenceCount);
+                    if (fenceCount > DO_MAX_FENCES) fenceCount = DO_MAX_FENCES;
+                    if (fenceIdx < fenceCount) {
+                        clip = g_state->fences[fenceIdx];
+                        hasClip = true;
+                    }
+                }
+            }
+        }
+
+        AcquireFence();
+        uint32_t gen2 = LoadAcquire(&g_state->generation);
+        if (gen1 == gen2) {
+            outHideAll = hideAll;
+            outRule = rule;
+            outClip = clip;
+            outHasClip = hasClip;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool TrySnapshotFences(bool& outHideAll, uint32_t& outCount, DoFenceClipRect (&outFences)[DO_MAX_FENCES]) {
+    outHideAll = false;
+    outCount = 0;
+    if (!g_state) return false;
+
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        uint32_t gen1 = LoadAcquire(&g_state->generation);
+        if ((gen1 & 1u) != 0) {
+            YieldProcessor();
+            continue;
+        }
+
+        bool hideAll = LoadAcquire(&g_state->hideAll) != 0;
+        uint32_t count = LoadAcquire(&g_state->fenceCount);
+        if (count > DO_MAX_FENCES) count = DO_MAX_FENCES;
+        for (uint32_t i = 0; i < count; ++i) {
+            outFences[i] = g_state->fences[i];
+        }
+
+        AcquireFence();
+        uint32_t gen2 = LoadAcquire(&g_state->generation);
+        if (gen1 == gen2) {
+            outHideAll = hideAll;
+            outCount = count;
+            return true;
+        }
+    }
+    return false;
 }
 
 void RegisterMessages() {
@@ -46,7 +173,13 @@ void RegisterMessages() {
 
 DWORD WINAPI UnloadSelfThread(LPVOID param) {
     HMODULE mod = static_cast<HMODULE>(param);
-    Sleep(50);
+    // Wait for all in-flight subclass callbacks to return plus a settle window before unloading.
+    for (int waited = 0; waited < 5000; waited += 25) {
+        Sleep(25);
+        if (InterlockedCompareExchange(&g_activeCallbacks, 0, 0) == 0 && waited >= 200) {
+            break;
+        }
+    }
     FreeLibraryAndExitThread(mod, 0);
 }
 
@@ -61,6 +194,7 @@ void DetachInExplorer(bool repaint);
 LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
     (void)uIdSubclass;
     (void)dwRefData;
+    SubclassCallGuard callGuard;
 
     if (msg == g_msgDetach) {
         DetachInExplorer(true);
@@ -92,7 +226,7 @@ LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 return DefSubclassProc(hwnd, msg, wParam, lParam);
             }
 
-            if (!g_state->active) {
+            if (!LoadAcquire(&g_state->active)) {
                 return DefSubclassProc(hwnd, msg, wParam, lParam);
             }
 
@@ -100,74 +234,61 @@ LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             switch (cd->nmcd.dwDrawStage) {
                 case CDDS_PREPAINT: {
                     AtomicInc(&g_state->customDrawPrePaint);
-                    g_savedDc = 0;
-                    g_clippedItem = static_cast<DWORD_PTR>(-1);
+                    RestoreClipDc(cd->nmcd.hdc, false, 0);
                     LRESULT base = DefSubclassProc(hwnd, msg, wParam, lParam);
                     return base | CDRF_NOTIFYITEMDRAW;
                 }
                 case CDDS_ITEMPREPAINT: {
                     AtomicInc(&g_state->customDrawItemPre);
-                    // Defensive cleanup if a previous item skipped post-paint:
-                    if (g_savedDc != 0) {
-                        RestoreDC(cd->nmcd.hdc, g_savedDc);
-                        g_savedDc = 0;
-                        g_clippedItem = static_cast<DWORD_PTR>(-1);
+                    // Defensive cleanup if a previous item on this HDC skipped post-paint:
+                    RestoreClipDc(cd->nmcd.hdc, false, 0);
+
+                    bool hideAll = false;
+                    uint8_t rule = DO_ITEM_NORMAL;
+                    DoFenceClipRect clip{};
+                    bool hasClip = false;
+                    uint32_t idx = static_cast<uint32_t>(cd->nmcd.dwItemSpec);
+                    if (!TryReadItemDrawRule(idx, hideAll, rule, clip, hasClip)) {
+                        break;
                     }
 
-                    if (g_state->hideAll) {
+                    if (hideAll) {
                         AtomicInc(&g_state->customDrawSkipped);
                         return CDRF_SKIPDEFAULT;
                     }
 
-                    uint32_t idx = static_cast<uint32_t>(cd->nmcd.dwItemSpec);
-                    uint32_t ruleCount = g_state->itemRuleCount;
-                    if (ruleCount > DO_MAX_ITEMS) ruleCount = DO_MAX_ITEMS;
-
-                    uint8_t rule = (idx < ruleCount) ? g_state->itemRules[idx] : DO_ITEM_NORMAL;
                     if (rule == DO_ITEM_HIDDEN) {
                         AtomicInc(&g_state->customDrawSkipped);
                         return CDRF_SKIPDEFAULT;
                     }
 
-                    if (rule >= DO_ITEM_CLIP_BASE) {
-                        uint32_t fenceIdx = static_cast<uint32_t>(rule - DO_ITEM_CLIP_BASE);
-                        uint32_t fenceCount = g_state->fenceCount;
-                        if (fenceCount > DO_MAX_FENCES) fenceCount = DO_MAX_FENCES;
-                        if (fenceIdx < fenceCount) {
-                            const DoFenceClipRect& clip = g_state->fences[fenceIdx];
-                            if (clip.right <= clip.left || clip.bottom <= clip.top) {
-                                AtomicInc(&g_state->customDrawSkipped);
-                                return CDRF_SKIPDEFAULT;
+                    if (rule >= DO_ITEM_CLIP_BASE && hasClip) {
+                        if (clip.right <= clip.left || clip.bottom <= clip.top) {
+                            AtomicInc(&g_state->customDrawSkipped);
+                            return CDRF_SKIPDEFAULT;
+                        }
+                        int saved = SaveDC(cd->nmcd.hdc);
+                        if (saved != 0) {
+                            IntersectClipRect(cd->nmcd.hdc, clip.left, clip.top, clip.right, clip.bottom);
+                            PushClipDc(cd->nmcd.hdc, saved, cd->nmcd.dwItemSpec);
+                            AtomicInc(&g_state->customDrawClipped);
+                            LRESULT base = DefSubclassProc(hwnd, msg, wParam, lParam);
+                            if ((base & CDRF_SKIPDEFAULT) != 0) {
+                                RestoreClipDc(cd->nmcd.hdc, true, cd->nmcd.dwItemSpec);
+                                return base;
                             }
-                            int saved = SaveDC(cd->nmcd.hdc);
-                            if (saved != 0) {
-                                IntersectClipRect(cd->nmcd.hdc, clip.left, clip.top, clip.right, clip.bottom);
-                                g_savedDc = saved;
-                                g_clippedItem = cd->nmcd.dwItemSpec;
-                                AtomicInc(&g_state->customDrawClipped);
-                                LRESULT base = DefSubclassProc(hwnd, msg, wParam, lParam);
-                                return base | CDRF_NOTIFYPOSTPAINT;
-                            }
+                            return base | CDRF_NOTIFYPOSTPAINT;
                         }
                     }
                     break;
                 }
                 case CDDS_ITEMPOSTPAINT: {
-                    if (g_savedDc != 0 && cd->nmcd.dwItemSpec == g_clippedItem) {
-                        LRESULT base = DefSubclassProc(hwnd, msg, wParam, lParam);
-                        RestoreDC(cd->nmcd.hdc, g_savedDc);
-                        g_savedDc = 0;
-                        g_clippedItem = static_cast<DWORD_PTR>(-1);
-                        return base;
-                    }
-                    break;
+                    LRESULT base = DefSubclassProc(hwnd, msg, wParam, lParam);
+                    RestoreClipDc(cd->nmcd.hdc, true, cd->nmcd.dwItemSpec);
+                    return base;
                 }
                 case CDDS_POSTPAINT: {
-                    if (g_savedDc != 0) {
-                        RestoreDC(cd->nmcd.hdc, g_savedDc);
-                        g_savedDc = 0;
-                        g_clippedItem = static_cast<DWORD_PTR>(-1);
-                    }
+                    RestoreClipDc(cd->nmcd.hdc, false, 0);
                     break;
                 }
                 default:
@@ -184,21 +305,16 @@ bool PointInRect(const DoFenceClipRect& r, int32_t x, int32_t y) {
 }
 
 bool ShouldSuppressItemAtPoint(int idx, int32_t x, int32_t y) {
-    if (!g_state || !g_state->active || idx < 0) return false;
-    if (g_state->hideAll) return true;
-    uint32_t ruleCount = g_state->itemRuleCount;
-    if (ruleCount > DO_MAX_ITEMS) ruleCount = DO_MAX_ITEMS;
-    if (static_cast<uint32_t>(idx) >= ruleCount) return false;
-
-    uint8_t rule = g_state->itemRules[idx];
+    if (!g_state || !LoadAcquire(&g_state->active) || idx < 0) return false;
+    bool hideAll = false;
+    uint8_t rule = DO_ITEM_NORMAL;
+    DoFenceClipRect clip{};
+    bool hasClip = false;
+    if (!TryReadItemDrawRule(static_cast<uint32_t>(idx), hideAll, rule, clip, hasClip)) return false;
+    if (hideAll) return true;
     if (rule == DO_ITEM_HIDDEN) return true;
-    if (rule >= DO_ITEM_CLIP_BASE) {
-        uint32_t fenceIdx = static_cast<uint32_t>(rule - DO_ITEM_CLIP_BASE);
-        uint32_t fenceCount = g_state->fenceCount;
-        if (fenceCount > DO_MAX_FENCES) fenceCount = DO_MAX_FENCES;
-        if (fenceIdx < fenceCount) {
-            return !PointInRect(g_state->fences[fenceIdx], x, y);
-        }
+    if (rule >= DO_ITEM_CLIP_BASE && hasClip) {
+        return !PointInRect(clip, x, y);
     }
     return false;
 }
@@ -206,6 +322,7 @@ bool ShouldSuppressItemAtPoint(int idx, int32_t x, int32_t y) {
 LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
     (void)uIdSubclass;
     (void)dwRefData;
+    SubclassCallGuard callGuard;
 
     if (msg == WM_NCDESTROY) {
         DetachInExplorer(false);
@@ -217,7 +334,7 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return DefSubclassProc(hwnd, msg, wParam, lParam);
     }
 
-    if (g_state && g_state->active) {
+    if (g_state && LoadAcquire(&g_state->active)) {
         if (msg == LVM_HITTEST || msg == LVM_SUBITEMHITTEST) {
             LRESULT hit = DefSubclassProc(hwnd, msg, wParam, lParam);
             if (hit >= 0 && lParam != 0) {
@@ -264,12 +381,13 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (!onVisibleIcon) {
                 // Only toggle Quick-Hide if the double-click is outside any visible Fence content area.
                 bool insideFence = false;
-                uint32_t fenceCount = g_state->fenceCount;
-                if (fenceCount > DO_MAX_FENCES) fenceCount = DO_MAX_FENCES;
-                if (!g_state->hideAll) {
+                bool hideAll = false;
+                uint32_t fenceCount = 0;
+                DoFenceClipRect fences[DO_MAX_FENCES];
+                if (TrySnapshotFences(hideAll, fenceCount, fences) && !hideAll) {
                     for (uint32_t i = 0; i < fenceCount; ++i) {
-                        if ((g_state->fences[i].flags & DO_FENCE_FLAG_COLLAPSED) == 0 &&
-                            PointInRect(g_state->fences[i], x, y)) {
+                        if ((fences[i].flags & DO_FENCE_FLAG_COLLAPSED) == 0 &&
+                            PointInRect(fences[i], x, y)) {
                             insideFence = true;
                             break;
                         }
@@ -286,28 +404,31 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
         }
 
-        if (msg == WM_MOUSEWHEEL && !g_state->hideAll) {
+        if (msg == WM_MOUSEWHEEL && !LoadAcquire(&g_state->hideAll)) {
             // Preserve Ctrl+Wheel desktop icon zoom!
             if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) == 0) {
                 POINT pt{ static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
                 POINT client = pt;
                 if (ScreenToClient(hwnd, &client)) {
-                    uint32_t fenceCount = g_state->fenceCount;
-                    if (fenceCount > DO_MAX_FENCES) fenceCount = DO_MAX_FENCES;
-                    // Check in reverse order so top-most Fence wins on overlap:
-                    for (int i = static_cast<int>(fenceCount) - 1; i >= 0; --i) {
-                        const auto& f = g_state->fences[i];
-                        if ((f.flags & DO_FENCE_FLAG_COLLAPSED) == 0 &&
-                            (f.flags & DO_FENCE_FLAG_SCROLLABLE) != 0 &&
-                            PointInRect(f, client.x, client.y)) {
-                            HWND host = reinterpret_cast<HWND>(static_cast<uintptr_t>(g_state->hostWindow));
-                            if (host && IsWindow(host)) {
-                                short delta = GET_WHEEL_DELTA_WPARAM(wParam);
-                                WPARAM packed = (static_cast<WPARAM>(static_cast<uint16_t>(i))) |
-                                                (static_cast<WPARAM>(static_cast<uint16_t>(delta)) << 16);
-                                AtomicInc(&g_state->wheelEvents);
-                                PostMessageW(host, DO_WM_FENCE_WHEEL, packed, lParam);
-                                return 0;
+                    bool hideAll = false;
+                    uint32_t fenceCount = 0;
+                    DoFenceClipRect fences[DO_MAX_FENCES];
+                    if (TrySnapshotFences(hideAll, fenceCount, fences) && !hideAll) {
+                        // Check in reverse order so top-most Fence wins on overlap:
+                        for (int i = static_cast<int>(fenceCount) - 1; i >= 0; --i) {
+                            const auto& f = fences[i];
+                            if ((f.flags & DO_FENCE_FLAG_COLLAPSED) == 0 &&
+                                (f.flags & DO_FENCE_FLAG_SCROLLABLE) != 0 &&
+                                PointInRect(f, client.x, client.y)) {
+                                HWND host = reinterpret_cast<HWND>(static_cast<uintptr_t>(g_state->hostWindow));
+                                if (host && IsWindow(host)) {
+                                    short delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                                    WPARAM packed = (static_cast<WPARAM>(static_cast<uint16_t>(i))) |
+                                                    (static_cast<WPARAM>(static_cast<uint16_t>(delta)) << 16);
+                                    AtomicInc(&g_state->wheelEvents);
+                                    PostMessageW(host, DO_WM_FENCE_WHEEL, packed, lParam);
+                                    return 0;
+                                }
                             }
                         }
                     }
@@ -317,6 +438,23 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     }
 
     return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
+void ReleaseSharedResources(bool clearAttached, HWND* outHost) {
+    if (outHost) *outHost = nullptr;
+    if (g_state) {
+        if (outHost) *outHost = reinterpret_cast<HWND>(static_cast<uintptr_t>(g_state->hostWindow));
+        if (clearAttached) AtomicSet(&g_state->attached, 0);
+        UnmapViewOfFile(g_state);
+        g_state = nullptr;
+    }
+    if (g_shmHandle) {
+        CloseHandle(g_shmHandle);
+        g_shmHandle = nullptr;
+    }
+    g_defView = nullptr;
+    g_iconList = nullptr;
+    g_dcStackDepth = 0;
 }
 
 void DetachInExplorer(bool repaint) {
@@ -334,21 +472,7 @@ void DetachInExplorer(bool repaint) {
         RemoveWindowSubclass(list, ListViewSubclassProc, kSubclassId);
     }
 
-    if (g_state) {
-        host = reinterpret_cast<HWND>(static_cast<uintptr_t>(g_state->hostWindow));
-        AtomicSet(&g_state->attached, 0);
-        UnmapViewOfFile(g_state);
-        g_state = nullptr;
-    }
-    if (g_shmHandle) {
-        CloseHandle(g_shmHandle);
-        g_shmHandle = nullptr;
-    }
-
-    g_defView = nullptr;
-    g_iconList = nullptr;
-    g_savedDc = 0;
-    g_clippedItem = static_cast<DWORD_PTR>(-1);
+    ReleaseSharedResources(true, &host);
 
     if (repaint && list && IsWindow(list)) {
         InvalidateRect(list, nullptr, TRUE);
@@ -394,14 +518,19 @@ void AttachInExplorer(HWND defView, HWND iconList) {
     g_defView = defView;
     g_iconList = iconList;
     g_pinnedModule = pinned;
+    g_dcStackDepth = 0;
 
     if (!SetWindowSubclass(defView, DefViewSubclassProc, kSubclassId, 0)) {
-        DetachInExplorer(false);
+        ReleaseSharedResources(false, nullptr);
+        g_pinnedModule = nullptr;
+        FreeLibrary(pinned); // WH_CALLWNDPROC still holds a refcount during bootstrap.
         return;
     }
     if (!SetWindowSubclass(iconList, ListViewSubclassProc, kSubclassId, 0)) {
         RemoveWindowSubclass(defView, DefViewSubclassProc, kSubclassId);
-        DetachInExplorer(false);
+        ReleaseSharedResources(false, nullptr);
+        g_pinnedModule = nullptr;
+        FreeLibrary(pinned);
         return;
     }
 
@@ -434,14 +563,13 @@ __declspec(dllexport) BOOL WINAPI DO_Attach(HWND defView, HWND iconList) {
 
     // Brief WH_CALLWNDPROC strictly on Explorer's desktop thread to install SetWindowSubclass,
     // then immediately unhook so zero global/thread hooks remain active.
-    g_bootstrapHook = SetWindowsHookExW(WH_CALLWNDPROC, &BootstrapCallWndProc, g_module, threadId);
-    if (!g_bootstrapHook) return FALSE;
+    HHOOK bootstrapHook = SetWindowsHookExW(WH_CALLWNDPROC, &BootstrapCallWndProc, g_module, threadId);
+    if (!bootstrapHook) return FALSE;
 
     DWORD_PTR result = 0;
     SendMessageTimeoutW(defView, g_msgAttach, 0, reinterpret_cast<LPARAM>(iconList), SMTO_ABORTIFHUNG, 2000, &result);
 
-    UnhookWindowsHookEx(g_bootstrapHook);
-    g_bootstrapHook = nullptr;
+    UnhookWindowsHookEx(bootstrapHook);
     return TRUE;
 }
 
@@ -465,10 +593,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     if (fdwReason == DLL_PROCESS_ATTACH) {
         g_module = hinstDLL;
         DisableThreadLibraryCalls(hinstDLL);
-    } else if (fdwReason == DLL_PROCESS_DETACH && lpvReserved == nullptr) {
-        if (g_subclassed) {
-            DetachInExplorer(false);
-        }
     }
+    // Never call RemoveWindowSubclass / CreateThread / USER32 APIs inside DLL_PROCESS_DETACH under OS loader lock.
     return TRUE;
 }

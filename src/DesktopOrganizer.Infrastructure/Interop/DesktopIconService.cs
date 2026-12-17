@@ -239,18 +239,52 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             // Explorer's GetSelectedItem cursor skips adjacent selected indices with the former
             // index+1 walk. GetSelection returns the complete Shell-owned selection as one array.
             var selected = SelectedIdentities(cancellationToken);
-            var initial = new List<DesktopIconTarget>();
-            var selectedSet = selected.ToHashSet(FenceIconLayout.IdentityComparer);
-            var count = (int)SendMessage(Handles.IconList, 0x1004, 0, 0);
-            if (count is < 0 or > 100000) throw new InvalidOperationException("Invalid desktop item count.");
-            for (var index = 0; index < count && initial.Count < selectedSet.Count; index++)
+            var initial = new List<DesktopIconTarget>(selected.Count + 1);
+            HashSet<string>? missing = null;
+            foreach (var id in selected)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var id = Identity(index);
-                if (selectedSet.Contains(id)) initial.Add(new(id, InitialPosition(index)));
+                if (_pidls.TryGetValue(id, out var cachedPidl) &&
+                    _shell.View.GetItemPosition(cachedPidl, out var cachedPos) == 0)
+                {
+                    initial.Add(new(id, _coordinates.ToScreen(new(cachedPos.X, cachedPos.Y))));
+                }
+                else (missing ??= new(FenceIconLayout.IdentityComparer)).Add(id);
             }
-            var hitId = hit >= 0 ? Identity(hit) : null;
-            if (hitId is not null && !selected.Contains(hitId, FenceIconLayout.IdentityComparer)) initial.Add(new(hitId, InitialPosition(hit)));
+            if (missing is { Count: > 0 })
+            {
+                var count = (int)SendMessage(Handles.IconList, 0x1004, 0, 0);
+                if (count is < 0 or > 100000) throw new InvalidOperationException("Invalid desktop item count.");
+                for (var index = 0; index < count && missing.Count > 0; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Marshal.ThrowExceptionForHR(_shell.View.Item(index, out var pidl));
+                    try
+                    {
+                        var id = ShellFolderView.Name(pidl, 0x80028000);
+                        if (missing.Remove(id))
+                        {
+                            Marshal.ThrowExceptionForHR(_shell.View.GetItemPosition(pidl, out var pos));
+                            initial.Add(new(id, _coordinates.ToScreen(new(pos.X, pos.Y))));
+                        }
+                    }
+                    finally { if (pidl != 0) Marshal.FreeCoTaskMem(pidl); }
+                }
+            }
+            string? hitId = null;
+            if (hit >= 0)
+            {
+                Marshal.ThrowExceptionForHR(_shell.View.Item(hit, out var hitPidl));
+                try
+                {
+                    hitId = ShellFolderView.Name(hitPidl, 0x80028000);
+                    if (!selected.Contains(hitId, FenceIconLayout.IdentityComparer))
+                    {
+                        Marshal.ThrowExceptionForHR(_shell.View.GetItemPosition(hitPidl, out var hitPos));
+                        initial.Add(new(hitId, _coordinates.ToScreen(new(hitPos.X, hitPos.Y))));
+                    }
+                }
+                finally { if (hitPidl != 0) Marshal.FreeCoTaskMem(hitPidl); }
+            }
             _trace?.Mark("SelectedSet.read.end", selected.Count);
             return new(selected, hitId) { InitialPositions = initial };
         }
@@ -286,22 +320,6 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                 return ids.Distinct(FenceIconLayout.IdentityComparer).ToArray();
             }
             finally { Marshal.ReleaseComObject(selection); }
-        }
-        private DesktopPoint InitialPosition(int index)
-        {
-            Marshal.ThrowExceptionForHR(_shell.View.Item(index, out var pidl));
-            try
-            {
-                Marshal.ThrowExceptionForHR(_shell.View.GetItemPosition(pidl, out var position));
-                return _coordinates.ToScreen(new(position.X, position.Y));
-            }
-            finally { if (pidl != 0) Marshal.FreeCoTaskMem(pidl); }
-        }
-        private string Identity(int index)
-        {
-            Marshal.ThrowExceptionForHR(_shell.View.Item(index, out var pidl));
-            try { return ShellFolderView.Name(pidl, 0x80028000); }
-            finally { if (pidl != 0) Marshal.FreeCoTaskMem(pidl); }
         }
         public DesktopIconSnapshot ReadAnimationItems(IReadOnlySet<string> itemIds, CancellationToken cancellationToken)
         {

@@ -14,46 +14,41 @@ public static class FenceSnapping
         IReadOnlyList<DesktopArea> monitors, double scale)
     {
         var threshold = Threshold * scale;
-        var gap = 0.0;
         double left = moving.X, top = moving.Y, right = moving.X + moving.Width, bottom = moving.Y + visibleHeight;
-        var xs = new List<double>(); var ys = new List<double>();
-        foreach (var m in monitors)
+        double bestX = moving.X, distX = threshold;
+        double bestY = moving.Y, distY = threshold;
+        for (var i = 0; i < monitors.Count; i++)
         {
-            xs.Add(m.X); xs.Add(m.X + m.Width - moving.Width);                 // left/right screen edge
-            ys.Add(m.Y); ys.Add(m.Y + m.Height - visibleHeight);               // top/bottom screen edge
+            var m = monitors[i];
+            Consider(m.X, moving.X, ref bestX, ref distX);
+            Consider(m.X + m.Width - moving.Width, moving.X, ref bestX, ref distX);
+            Consider(m.Y, moving.Y, ref bestY, ref distY);
+            Consider(m.Y + m.Height - visibleHeight, moving.Y, ref bestY, ref distY);
         }
-        foreach (var o in others)
+        for (var i = 0; i < others.Count; i++)
         {
+            var o = others[i];
             // Only Fences that overlap on the other axis (or nearly) are neighbours worth snapping to.
-            var verticalNeighbour = top < o.Y + o.Height + threshold && bottom > o.Y - threshold;
-            var horizontalNeighbour = left < o.X + o.Width + threshold && right > o.X - threshold;
-            if (verticalNeighbour)
+            if (top < o.Y + o.Height + threshold && bottom > o.Y - threshold)
             {
-                xs.Add(o.X + o.Width + gap);              // to the right of it
-                xs.Add(o.X - moving.Width - gap);         // to the left of it
-                xs.Add(o.X);                              // left edges aligned
-                xs.Add(o.X + o.Width - moving.Width);     // right edges aligned
+                Consider(o.X + o.Width, moving.X, ref bestX, ref distX);                // to the right of it
+                Consider(o.X - moving.Width, moving.X, ref bestX, ref distX);           // to the left of it
+                Consider(o.X, moving.X, ref bestX, ref distX);                          // left edges aligned
+                Consider(o.X + o.Width - moving.Width, moving.X, ref bestX, ref distX); // right edges aligned
             }
-            if (horizontalNeighbour)
+            if (left < o.X + o.Width + threshold && right > o.X - threshold)
             {
-                ys.Add(o.Y + o.Height + gap);             // below it
-                ys.Add(o.Y - visibleHeight - gap);        // above it
-                ys.Add(o.Y);                              // tops aligned
+                Consider(o.Y + o.Height, moving.Y, ref bestY, ref distY);               // below it
+                Consider(o.Y - visibleHeight, moving.Y, ref bestY, ref distY);          // above it
+                Consider(o.Y, moving.Y, ref bestY, ref distY);                          // tops aligned
             }
         }
-        var x = Nearest(moving.X, xs, threshold);
-        var y = Nearest(moving.Y, ys, threshold);
-        return x == moving.X && y == moving.Y ? moving : moving.WithBounds(x, y, moving.Width, moving.Height);
+        return bestX == moving.X && bestY == moving.Y ? moving : moving.WithBounds(bestX, bestY, moving.Width, moving.Height);
     }
 
-    private static double Nearest(double value, List<double> candidates, double threshold)
+    private static void Consider(double candidate, double value, ref double best, ref double distance)
     {
-        var best = value; var distance = threshold;
-        foreach (var candidate in candidates)
-        {
-            var d = Math.Abs(candidate - value);
-            if (d <= distance) { distance = d; best = candidate; }
-        }
-        return best;
+        var d = Math.Abs(candidate - value);
+        if (d <= distance) { distance = d; best = candidate; }
     }
 }

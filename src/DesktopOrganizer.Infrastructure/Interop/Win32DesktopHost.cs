@@ -14,9 +14,10 @@ public enum FenceContextAction { ToggleCollapse, Configure, CreateNew, Delete }
 public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32DesktopHost> logger, string? presentationRecoveryPath = null,
     ExplorerInteractionTrace? interactionTrace = null, ILogger<ShellHookBridge>? shellHookLogger = null) : IDisposable
 {
-    private const string ClassName = "DesktopOrganizer.FenceSurface", BackgroundClass = "DesktopOrganizer.FenceBackground";
+    private const string ClassName = "DesktopOrganizer.FenceSurface", BackgroundClass = "DesktopOrganizer.FenceBackground", MenuOwnerClass = "DesktopOrganizer.MenuOwner";
     private static readonly NativeMethods.WindowProc Procedure = WindowProcedure;
     private static bool _registered;
+    private nint _menuOwner;
     private readonly Dictionary<Guid, NativeFenceSurface> _windows = [];
     private readonly ILogger<Win32DesktopHost> _logger = logger;
     private static readonly Dictionary<nint, (Win32DesktopHost Host, DesktopFenceInput Input)> Inputs = [];
@@ -33,6 +34,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     public event Action? QuickHideRequested;
     public event Action<Guid, int>? FenceWheelScrolled;
     public event Action<Guid, FenceContextAction>? FenceContextActionRequested;
+    public event Action? EnvironmentChanged;
     public ExplorerInteractionTrace Trace { get; } = interactionTrace ?? new(Microsoft.Extensions.Logging.Abstractions.NullLogger<ExplorerInteractionTrace>.Instance);
     private IReadOnlyDictionary<string, DesktopIcon> _icons = new Dictionary<string, DesktopIcon>(FenceIconLayout.IdentityComparer);
     private bool _stackingDirty;
@@ -48,6 +50,8 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     public double HeightRegionMilliseconds => _windows.Values.Sum(s => s.HeightRegionMilliseconds);
     private nint _dpiContext;
     private DesktopArea _area, _iconArea;
+    private readonly Dictionary<nint, double> _monitorScales = [];
+    private bool _lastHoverOnDesktop = true;
     private bool _interactionEnabled = true;
     // A short drop commit must finish before a new native Fence collapse/drag mutates its proposal.
     // The caller's write-permission state remains independent and survives the scope.
@@ -78,6 +82,9 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     {
         if (HoverPointerMoved is null) return;
         var pointer = ReadHoverPointerAt(point);
+        if (!pointer.OnDesktop && !_lastHoverOnDesktop) return;
+        _lastHoverOnDesktop = pointer.OnDesktop;
+        _iconEvents.HoverCoalesceMs = pointer.OnDesktop ? 16 : 33;
         HoverPointerMoved.Invoke(pointer.Point, pointer.OnDesktop);
     }
     public bool HasExplorerGesture => _iconEvents.GestureActive;
@@ -157,16 +164,21 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         nint monitor;
         using (var dpi = new DesktopDpiScope(_dpiContext))
             monitor = NativeMethods.MonitorFromPoint(new((int)Math.Clamp(fence.X + fence.Width / 2, int.MinValue, int.MaxValue), (int)Math.Clamp(fence.Y, int.MinValue, int.MaxValue)), 2);
+        if (_monitorScales.TryGetValue(monitor, out var cached)) return cached;
         using var queryDpi = new DesktopDpiScope(-2);
-        return NativeMethods.GetDpiForMonitor(monitor, 0, out var x, out _) == 0 ? Math.Max(1, x / 96.0) : DpiScale;
+        var scale = NativeMethods.GetDpiForMonitor(monitor, 0, out var x, out _) == 0 ? Math.Max(1, x / 96.0) : DpiScale;
+        if (_monitorScales.Count > 16) _monitorScales.Clear();
+        _monitorScales[monitor] = scale;
+        return scale;
     }
     public bool Connect()
     {
         if (HasActiveInteraction) return Handles is not null;
-        var found = discovery.Find();
         var lost = false;
         foreach (var surface in _windows.Values) if (!OwnWindow(surface.Frame) || !OwnWindow(surface.Background)) { lost = true; break; }
-        if (found != Handles || lost) { Clear(); _shellHook.Detach(); _iconLayer?.Dispose(); _iconLayer = null; Handles = found; }
+        var found = Handles is not null && !lost && discovery.Validate(Handles) ? Handles : discovery.Find();
+        var handlesChanged = found != Handles || lost;
+        if (handlesChanged) { Clear(); _shellHook.Detach(); _iconLayer?.Dispose(); _iconLayer = null; Handles = found; }
         if (Handles is null) { _iconEvents.Connect(null); return false; }
         if (!_shellHookEventsWired)
         {
@@ -174,7 +186,8 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             _shellHook.QuickHideRequested += () => QuickHideRequested?.Invoke();
             _shellHook.FenceWheelScrolled += OnShellHookWheel;
         }
-        if (!_shellHook.IsAttached) _shellHook.TryAttach(Handles);
+        var hookReattached = false;
+        if (!_shellHook.IsAttachedTo(Handles)) hookReattached = _shellHook.TryAttach(Handles);
         _iconLayer ??= new ExplorerIconLayer(Handles, discovery, _logger, presentationRecoveryPath, _probeCompositionEnabled && _windows.Count != 0, Trace);
         _iconEvents.Changed -= OnIconsChanged;
         _iconEvents.Changed += OnIconsChanged;
@@ -194,9 +207,19 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         using var dpi = new DesktopDpiScope(_dpiContext);
         Check(NativeMethods.GetClientRect(SurfaceParent, out var rect));
         var origin = new NativeMethods.Point(); Check(NativeMethods.ClientToScreen(SurfaceParent, ref origin));
-        _area = new(origin.X, origin.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
+        var nextArea = new DesktopArea(origin.X, origin.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
         Check(NativeMethods.GetClientRect(Handles.IconList, out rect)); origin = new(); Check(NativeMethods.ClientToScreen(Handles.IconList, ref origin));
-        _iconArea = new(origin.X, origin.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
+        var nextIconArea = new DesktopArea(origin.X, origin.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
+        var geometryChanged = nextArea != _area || nextIconArea != _iconArea;
+        _area = nextArea;
+        _iconArea = nextIconArea;
+        if (handlesChanged || geometryChanged)
+        {
+            _monitorScales.Clear();
+            _lastHoverOnDesktop = true;
+            _iconEvents.HoverCoalesceMs = 16;
+        }
+        if (handlesChanged || hookReattached || geometryChanged) EnvironmentChanged?.Invoke();
         return true;
     }
     public DesktopArea GetArea() => _area;
@@ -204,8 +227,10 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     public void Update(Fence fence, FenceSurfaceLayout layout, double scale, byte[]? header, ScrollThumbMetrics? scrollThumb = null)
     {
         using var dpi = new DesktopDpiScope(_dpiContext);
+        var created = false;
         if (!_windows.TryGetValue(fence.Id, out var surface))
         {
+            created = true;
             var handles = RequireHost(); RegisterClass();
             var background = Create(BackgroundClass, "DesktopOrganizer Fence background", SurfaceParent, true);
             nint frame = 0;
@@ -231,10 +256,11 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             if (input.Input.Fence.Name != fence.Name) Check(NativeMethods.SetWindowText(surface.Frame, $"DesktopOrganizer Fence: {fence.Name}"));
             input.Input.Fence = fence; input.Input.Scale = scale;
         }
-        AddDamage(surface.Layout);
+        var geometryChanged = created || surface.Layout != layout;
+        if (geometryChanged) AddDamage(surface.Layout);
         surface.Update(fence, layout, scale, header, GetHover(fence.Id), _area, scrollThumb: scrollThumb);
         Trace.Mark("Fence.ULW/update");
-        AddDamage(layout);
+        if (geometryChanged) AddDamage(layout);
         if (_stackingDirty) EnsureStacking();
         // Establish the transparent ListView backing after our layered children and their Z-order exist.
         _iconLayer?.SetEnabled(_probeCompositionEnabled);
@@ -247,12 +273,28 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         _ownWindows.Remove(surface.Frame); _ownWindows.Remove(surface.Background);
         AddDamage(surface.Layout);
         PaintSurfaces.Remove(surface.Frame); PaintSurfaces.Remove(surface.Background);
-        if (OwnWindow(surface.Frame) && !_destroying.Contains(surface.Frame)) Check(NativeMethods.DestroyWindow(surface.Frame));
-        if (OwnWindow(surface.Background) && !_destroying.Contains(surface.Background)) Check(NativeMethods.DestroyWindow(surface.Background));
-        _destroying.Remove(surface.Frame); _destroying.Remove(surface.Background);
-        surface.Dispose();
+        try
+        {
+            DestroyOwnedWindow(surface.Frame);
+            DestroyOwnedWindow(surface.Background);
+        }
+        finally
+        {
+            _destroying.Remove(surface.Frame); _destroying.Remove(surface.Background);
+            surface.Dispose();
+        }
         if (_windows.Count == 0) _iconLayer?.SetEnabled(false);
         _logger.LogInformation("Destroyed desktop Fence {Id}", id);
+    }
+    private void DestroyOwnedWindow(nint window)
+    {
+        if (!OwnWindow(window) || _destroying.Contains(window)) return;
+        if (!NativeMethods.DestroyWindow(window))
+        {
+            var error = Marshal.GetLastWin32Error();
+            // Explorer may concurrently destroy child windows during shell restart (ERROR_INVALID_WINDOW_HANDLE).
+            if (error != 1400) throw new Win32Exception(error);
+        }
     }
     public HeightAnimation BeginHeightAnimation(Fence fence, FenceSurfaceLayout maximum, double scale, byte[] header)
     {
@@ -359,8 +401,9 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         if (fenceIndex >= 0 && fenceIndex < _hookFenceCount)
             FenceWheelScrolled?.Invoke(_hookFenceIds[fenceIndex], delta);
     }
-    internal void ShowFenceContextMenu(Fence fence, nint ownerWindow, NativeMethods.Point pointer)
+    internal void ShowFenceContextMenu(Fence fence, NativeMethods.Point pointer)
     {
+        var menuWindow = EnsureMenuOwner();
         var menu = TrayNative.CreatePopupMenu();
         if (menu == 0) return;
         uint selected;
@@ -372,9 +415,11 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             TrayNative.AppendMenu(menu, 0, 3, Texts.T("Создать новую группу"));
             TrayNative.AppendMenu(menu, 0x800, 0, ""); // MF_SEPARATOR
             TrayNative.AppendMenu(menu, 0, 4, Texts.T("Удалить группу"));
-            NativeMethods.SetForegroundWindow(ownerWindow);
-            selected = TrayNative.TrackPopupMenu(menu, 0x100 | 2, pointer.X, pointer.Y, 0, ownerWindow, 0);
-            NativeMethods.PostMessage(ownerWindow, 0, 0, 0);
+            // Use a process-owned hidden popup owner rather than a child of Explorer's SHELLDLL_DefView
+            // so SetForegroundWindow never activates Progman or attaches input threads across processes.
+            NativeMethods.SetForegroundWindow(menuWindow);
+            selected = TrayNative.TrackPopupMenu(menu, 0x100 | 2, pointer.X, pointer.Y, 0, menuWindow, 0);
+            NativeMethods.PostMessage(menuWindow, 0, 0, 0);
         }
         finally { TrayNative.DestroyMenu(menu); }
 
@@ -442,7 +487,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         if (batch == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         // A ListView focus/reorder must not also reorder every already-correct body HWND.
         // Cached layered images are composed in the new order without a GDI erase/repaint cascade.
-        const uint flags = 0x1B; // NOMOVE | NOSIZE | NOACTIVATE | NOREDRAW
+        const uint flags = 0x21B; // NOMOVE | NOSIZE | NOACTIVATE | NOREDRAW | NOOWNERZORDER
         foreach (var surface in _windows.Values)
         {
             if (misplacedBodies.Contains(surface.Background) && OwnWindow(surface.Background))
@@ -452,7 +497,8 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         nint above = 0;
         foreach (var surface in _windows.Values.Reverse())
         {
-            if (misplacedFrames.Contains(surface.Frame) && OwnWindow(surface.Frame))
+            if (!OwnWindow(surface.Frame)) continue;
+            if (misplacedFrames.Contains(surface.Frame))
                 batch = NativeMethods.DeferWindowPos(batch, surface.Frame, above, 0, 0, 0, 0, flags);
             if (batch == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
             above = surface.Frame;
@@ -513,7 +559,24 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     }
     private void OnIconRenamed(string before, string after) => IconRenamed?.Invoke(before, after);
     private void OnIconRemoved(string identity) => IconRemoved?.Invoke(identity);
-    public void Dispose() { _shellHook.Dispose(); _iconEvents.Dispose(); Clear(); _iconLayer?.Dispose(); _iconLayer = null; Handles = null; }
+    public void Dispose()
+    {
+        _shellHook.Dispose(); _iconEvents.Dispose(); Clear(); _iconLayer?.Dispose(); _iconLayer = null; Handles = null;
+        if (_menuOwner != 0)
+        {
+            if (NativeMethods.IsWindow(_menuOwner)) NativeMethods.DestroyWindow(_menuOwner);
+            _menuOwner = 0;
+        }
+    }
+    private nint EnsureMenuOwner()
+    {
+        if (_menuOwner != 0 && NativeMethods.IsWindow(_menuOwner)) return _menuOwner;
+        RegisterClass();
+        _menuOwner = NativeMethods.CreateWindowEx(NativeMethods.ToolWindow | NativeMethods.NoActivate,
+            MenuOwnerClass, "", 0x80000000, 0, 0, 0, 0, 0, 0, NativeMethods.GetModuleHandle(null), 0);
+        if (_menuOwner == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return _menuOwner;
+    }
     private DesktopHandles RequireHost()
     {
         if (Handles is null || !discovery.Validate(Handles)) throw new InvalidOperationException("Desktop host no longer valid.");
@@ -532,7 +595,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     private static void RegisterClass()
     {
         if (_registered) return;
-        foreach (var name in new[] { ClassName, BackgroundClass })
+        foreach (var name in new[] { ClassName, BackgroundClass, MenuOwnerClass })
         {
             var definition = new NativeMethods.WindowClass { Size = (uint)Marshal.SizeOf<NativeMethods.WindowClass>(), Procedure = Procedure, Instance = NativeMethods.GetModuleHandle(null), ClassName = name };
             if (NativeMethods.RegisterClassEx(ref definition) == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
