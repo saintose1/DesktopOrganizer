@@ -20,6 +20,12 @@ catch (Exception error)
 
 static async Task<int> RunAsync(string[] args)
 {
+if (args.FirstOrDefault() is "--isolated-session" or "--shell-hook-probe" or "--redraw-visibility" or
+    "--composition-lease" or "--wallpaper-composition-probe" or "--drop-batch-roundtrip" or "--motion-capture" or
+    "--capture-desktop-corner" or "--background-probe" or "--position-roundtrip" or "--offscreen-roundtrip")
+{
+    if (!DesktopDiagnostics.AllowSmoke(ref args)) return 2;
+}
 var discovery = new DesktopDiscovery(NullLogger<DesktopDiscovery>.Instance);
 if (args.Length == 2 && args[0] is "--tray-state" or "--tray-open" or "--tray-exit" or "--tray-menu")
 {
@@ -70,14 +76,12 @@ if (args.Length == 1 && args[0] == "--shell-hook-probe")
     Console.WriteLine($"Attach={ok}; IsAttached={bridge.IsAttached}; SharedStateBytes={ShellHookBridge.SharedStateByteSize}");
     if (!ok) return 1;
     bridge.RequestRepaint();
-    await Task.Delay(250);
+        Thread.Sleep(250); // Keep the receiver HWND on its creating thread through disposal.
     var t1 = bridge.ReadTelemetry();
     Console.WriteLine($"After repaint: {t1}");
     bridge.Detach();
-    await Task.Delay(150);
-    var t2 = bridge.ReadTelemetry();
-    Console.WriteLine($"After detach: Attached={t2.Attached}");
-    return t1.Attached && t1.CustomDrawItemPre > 0 && !t2.Attached ? 0 : 1;
+        Console.WriteLine($"Native detach acknowledged={bridge.DetachConfirmed}");
+        return t1.Attached && t1.CustomDrawItemPre > 0 && bridge.DetachConfirmed ? 0 : 1;
 }
 if (args.Length == 1 && args[0] == "--redraw-visibility")
 {
@@ -156,8 +160,7 @@ if (args.Length == 2 && args[0] == "--snapshot-positions")
 {
     using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
     var snapshot = await icons.ReadAsync();
-    if (!snapshot.Connected) throw new InvalidOperationException("No connected desktop icon reader.");
-    File.WriteAllText(args[1], JsonSerializer.Serialize(snapshot.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position))));
+        DesktopDiagnostics.SavePositions(args[1], snapshot);
     Console.WriteLine($"Saved {snapshot.Icons.Count} actual icon positions without moving icons.");
     return 0;
 }

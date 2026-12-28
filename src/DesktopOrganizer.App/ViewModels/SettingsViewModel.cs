@@ -10,7 +10,7 @@ namespace DesktopOrganizer.App.ViewModels;
 
 public sealed class SettingsViewModel : ObservableObject
 {
-    private readonly IStartupRegistration _startup;
+    private readonly IStartupRegistration? _startup;
     private readonly ILogger<SettingsViewModel> _logger;
     private bool _isEnabled;
     private readonly IAppPreferencesStore? _preferences;
@@ -88,12 +88,13 @@ public sealed class SettingsViewModel : ObservableObject
     private string _error = "";
     public string Error { get => _error; private set { if (SetProperty(ref _error, value)) OnPropertyChanged(nameof(HasError)); } }
     public bool HasError => Error.Length != 0;
+    public bool CanChangeStartup => _startup is not null;
     public bool IsStartupEnabled
     {
         get => _isEnabled;
         set
         {
-            if (value == _isEnabled) return;
+            if (_startup is null || value == _isEnabled) return;
             try { _startup.SetEnabled(value); _isEnabled = _startup.IsEnabled(); Error = ""; }
             catch (Exception error) { Report(error); }
             // Revert the toggle on failed writes, even when the backing field did not change.
@@ -104,7 +105,7 @@ public sealed class SettingsViewModel : ObservableObject
     public string? FeedbackError { get => _feedbackError; private set => SetProperty(ref _feedbackError, value); }
     public RelayCommand ReportBugCommand { get; }
     public RelayCommand RefreshCommand { get; }
-    public SettingsViewModel(IStartupRegistration startup, ILogger<SettingsViewModel> logger, IAppPreferencesStore? preferences = null)
+    public SettingsViewModel(IStartupRegistration? startup, ILogger<SettingsViewModel> logger, IAppPreferencesStore? preferences = null)
     {
         _startup = startup; _logger = logger; _preferences = preferences;
         ReportBugCommand = new(OpenBugReport);
@@ -113,7 +114,7 @@ public sealed class SettingsViewModel : ObservableObject
     }
     public void Refresh()
     {
-        try { _isEnabled = _startup.IsEnabled(); Error = ""; OnPropertyChanged(nameof(IsStartupEnabled)); }
+        try { _isEnabled = _startup?.IsEnabled() == true; Error = ""; OnPropertyChanged(nameof(IsStartupEnabled)); }
         catch (Exception error) { Report(error); }
         try
         {

@@ -50,7 +50,7 @@ public sealed partial class MainWindowViewModel
             foreach (var mask in fence.AutoSort) Rules.Add(new RuleRow(mask, fence.Id, fence.Name));
         if (_fences.All(f => f.Id != _newRuleFenceId)) NewRuleFenceId = _fences.FirstOrDefault()?.Id ?? Guid.Empty;
         OnPropertyChanged(nameof(NewRuleFenceId)); // the group list was rebuilt: show the current choice again
-        _desktopNames = ReadDesktopNames();
+        _desktopNames = _desktop is null ? [] : ReadDesktopNames();
         OnPropertyChanged(nameof(HasRules)); OnPropertyChanged(nameof(HasNoRules));
         UpdateRulePreview();
         NotifyRuleCommands();

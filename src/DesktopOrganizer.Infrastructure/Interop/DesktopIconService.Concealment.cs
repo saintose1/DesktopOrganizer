@@ -21,7 +21,7 @@ public sealed partial class DesktopIconService
     public Task<IReadOnlyList<string>> ConcealAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
         _worker.Run<IReadOnlyList<string>>(() =>
         {
-            if (_concealmentPath is null || ShowsHiddenItems()) return [];
+            if (_concealmentPath is null || (!FileSystemOnly && ShowsHiddenItems())) return [];
             var distinct = ids.Distinct(FenceIconLayout.IdentityComparer)
                 .Where(id => { lock (_concealmentLock) return !_concealed.Contains(id); })
                 .Where(id => !_concealmentDenied.Contains(id)).ToArray();
@@ -55,7 +55,7 @@ public sealed partial class DesktopIconService
             // Until Explorer drops them, a native drop can still reflow these items. One SHCNE_UPDATEDIR per folder
             // removes a whole group in about 0.55 s (15 items), versus ~1.1-1.5 s for per-item SHCNE_DELETE.
             foreach (var folder in hidden.Select(Path.GetDirectoryName).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
-                NotifyItem(0x1000, folder);
+                if (!FileSystemOnly) NotifyItem(0x1000, folder);
             if (hidden.Count != candidates.Length) SaveConcealment();
             cancellationToken.ThrowIfCancellationRequested();
             if (denied != 0) _logger.LogInformation("Windows denied changes to {Count} collapsed items; they remain parked", denied);
@@ -87,7 +87,7 @@ public sealed partial class DesktopIconService
             }
             if (journalChanged) SaveConcealment();
             // Waiting for deleted or still-hidden files would hold Explorer redraw until the timeout.
-            if (ready.Count == 0) return true;
+            if (FileSystemOnly || ready.Count == 0) return true;
             try
             {
                 if (_session is null || !_discovery.Validate(_session.Handles)) _ = GetSession();

@@ -114,7 +114,7 @@ public sealed class ShellHookTests
                 atom = NativeMethods.RegisterClassEx(ref wc);
                 Assert.NotEqual((ushort)0, atom);
 
-                parent = NativeMethods.CreateWindowEx(0, className, "TestDefView", 0x02000000 | 0x10000000, // WS_CLIPCHILDREN | WS_VISIBLE
+                parent = NativeMethods.CreateWindowEx(0, className, "TestDefView", 0x02000000, // WS_CLIPCHILDREN, hidden even on negative-coordinate monitors
                     -2000, -2000, 400, 400, 0, 0, wc.Instance, 0);
                 Assert.NotEqual(0, parent);
 
@@ -126,13 +126,19 @@ public sealed class ShellHookTests
                 InsertItem(list, 1, "Hidden", 120, 20);
                 InsertItem(list, 2, "Clipped", 220, 20);
 
-                using var bridge = new ShellHookBridge(NullLogger<ShellHookBridge>.Instance, dllPath);
+                using var bridge = new ShellHookBridge(NullLogger<ShellHookBridge>.Instance, dllPath) { LocalWindowsOnly = true };
                 var quickHideCalls = 0;
                 (int FenceIndex, int Delta)? wheelReceived = null;
                 bridge.QuickHideRequested += () => quickHideCalls++;
                 bridge.FenceWheelScrolled += (idx, delta) => wheelReceived = (idx, delta);
 
                 var handles = new DesktopHandles(parent, 0, parent, list, parent, (uint)Environment.ProcessId);
+                Assert.False(bridge.TryAttach(handles with { ProcessId = 0 }));
+                using var control = new ShellHookBridge(NullLogger<ShellHookBridge>.Instance) { LocalWindowsOnly = true };
+                Assert.NotEqual(control.MappingName, bridge.MappingName);
+                using var map = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(control.MappingName, 4096);
+                using var view = map.CreateViewAccessor();
+                view.Write(0, 123456);
                 Assert.True(bridge.TryAttach(handles));
                 Assert.True(bridge.IsAttached);
 
@@ -181,8 +187,10 @@ public sealed class ShellHookTests
                 Assert.True(bridge.ReadTelemetry().CustomDrawSkipped >= skippedBefore + 3);
 
                 bridge.Detach();
+                Assert.True(bridge.DetachConfirmed);
                 PumpMessages();
                 Assert.False(bridge.IsAttached);
+                Assert.Equal(123456, view.ReadInt32(0));
                 done.SetResult();
             }
             catch (Exception error) { done.SetException(error); }
@@ -227,11 +235,11 @@ public sealed class ShellHookTests
                 atom = NativeMethods.RegisterClassEx(ref wc);
                 Assert.NotEqual((ushort)0, atom);
 
-                parent1 = NativeMethods.CreateWindowEx(0, className, "TestDefView1", 0x02000000 | 0x10000000, -2000, -2000, 400, 400, 0, 0, wc.Instance, 0);
+                parent1 = NativeMethods.CreateWindowEx(0, className, "TestDefView1", 0x02000000, -2000, -2000, 400, 400, 0, 0, wc.Instance, 0);
                 list1 = NativeMethods.CreateWindowEx(0, "SysListView32", "FolderView", 0x50000000, 0, 0, 400, 400, parent1, 0, wc.Instance, 0);
                 InsertItem(list1, 0, "Hidden", 40, 40);
 
-                using var bridge = new ShellHookBridge(NullLogger<ShellHookBridge>.Instance, dllPath);
+                using var bridge = new ShellHookBridge(NullLogger<ShellHookBridge>.Instance, dllPath) { LocalWindowsOnly = true };
                 var handles1 = new DesktopHandles(parent1, 0, parent1, list1, parent1, (uint)Environment.ProcessId);
                 Assert.True(bridge.TryAttach(handles1));
                 Assert.True(bridge.IsAttachedTo(handles1));
@@ -245,7 +253,7 @@ public sealed class ShellHookTests
                 Assert.False(bridge.IsAttachedTo(handles1));
 
                 // Create a brand new DefView + ListView (new Explorer session) and re-attach.
-                parent2 = NativeMethods.CreateWindowEx(0, className, "TestDefView2", 0x02000000 | 0x10000000, -2000, -2000, 400, 400, 0, 0, wc.Instance, 0);
+                parent2 = NativeMethods.CreateWindowEx(0, className, "TestDefView2", 0x02000000, -2000, -2000, 400, 400, 0, 0, wc.Instance, 0);
                 list2 = NativeMethods.CreateWindowEx(0, "SysListView32", "FolderView", 0x50000000, 0, 0, 400, 400, parent2, 0, wc.Instance, 0);
                 InsertItem(list2, 0, "HiddenAfterRestart", 40, 40);
                 InsertItem(list2, 1, "ClippedAfterRestart", 220, 40);
@@ -269,6 +277,7 @@ public sealed class ShellHookTests
                 Assert.True(after.CustomDrawClipped >= before.CustomDrawClipped + 2, "Expected clipped item clipped after Explorer restart");
 
                 bridge.Detach();
+                Assert.True(bridge.DetachConfirmed);
                 PumpMessages();
                 Assert.False(bridge.IsAttached);
                 done.SetResult();

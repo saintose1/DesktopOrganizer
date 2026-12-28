@@ -15,7 +15,9 @@ public static class HiddenItemsRecovery
 {
     public const string JournalName = "hidden-icons.json";
 
-    public static HiddenItemsRecoveryResult RestoreAll(string storageDirectory)
+    public static HiddenItemsRecoveryResult RestoreAll(string storageDirectory) => RestoreAll(storageDirectory, notifyShell: true);
+
+    internal static HiddenItemsRecoveryResult RestoreAll(string storageDirectory, bool notifyShell)
     {
         var journal = Path.Combine(Path.GetFullPath(storageDirectory), JournalName);
         if (!File.Exists(journal)) return new(0, 0, []);
@@ -30,7 +32,7 @@ public static class HiddenItemsRecovery
                 var attributes = File.GetAttributes(id);
                 if ((attributes & FileAttributes.Hidden) != 0) File.SetAttributes(id, attributes & ~FileAttributes.Hidden);
                 restored++;
-                if (Path.GetDirectoryName(id) is { } folder) folders.Add(folder);
+                if (notifyShell && Path.GetDirectoryName(id) is { } folder) folders.Add(folder);
             }
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { missing++; }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)

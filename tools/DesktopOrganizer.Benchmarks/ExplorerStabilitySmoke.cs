@@ -152,7 +152,7 @@ internal static class ExplorerStabilitySmoke
                 desktop.SetFences(fences); request.Accepted = true;
             };
             desktop.SetFences(fences); desktop.Start();
-            var coordinator = (DesktopIconCoordinator)typeof(DesktopIntegrationService).GetField("_icons", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(desktop)!;
+            var coordinator = desktop.IconCoordinator;
             await Positions(); CompositionState("after-surfaces"); await Capture("after-surfaces");
 
             var ordinaryPath = CreateOwned(3);
@@ -181,8 +181,7 @@ internal static class ExplorerStabilitySmoke
             Check(fences[0].Icons.Length == 2, "Actual Shell rename pair preserved assignment and order");
 
             // The commit callback precedes transaction completion; do not inject the next fixture state into that transaction.
-            var applying = typeof(DesktopIconCoordinator).GetField("_applyingDrop", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            await Wait(() => !(bool)applying.GetValue(coordinator)!);
+            await Wait(() => coordinator.InventoryReady);
 
             // Split only owned fixtures so ordinary motion can exercise expanded and parked assignments together.
             fences = [fences[0].WithIcons([fences[0].Icons[0]]),
@@ -255,10 +254,11 @@ internal static class ExplorerStabilitySmoke
             Check(before.SequenceEqual(fences) && File.ReadAllText(store.FilePath) == persisted,
                 "Parking repair preserved assignments and did not write Fence JSON");
             await Capture("after-ordinary-move");
+            var hadNativeHook = host.ShellHookAttached;
             await desktop.PrepareExitAsync(); desktop.Dispose(); desktop = null;
             await Capture("after-graceful-exit"); CompositionState("after-graceful-exit");
-            if (canConcealFixtures) await CheckConcealedGroupsAsync(fences[0], fences[1], ordinaryPath);
-            else Console.WriteLine("SKIP: Explorer displays hidden test fixtures.");
+            if (canConcealFixtures || hadNativeHook) await CheckConcealedGroupsAsync(fences[0], fences[1], ordinaryPath);
+            else Console.WriteLine("SKIP: neither ShellHook nor file concealment available for these fixtures.");
             Console.WriteLine("PASS: Shell/API smoke completed. This was not physical OLE, double-click, marquee, uninstall, hover or animation verification.");
             Console.WriteLine("Smoke evidence: " + directory);
         }
@@ -281,13 +281,11 @@ internal static class ExplorerStabilitySmoke
             await Attempt(() => { host.Dispose(); return Task.CompletedTask; });
             foreach (var path in owned.ToArray()) await Attempt(() => { DeleteOwned(path); return Task.CompletedTask; });
             await Attempt(async () => { await Healthy(native, current => !current.Icons.Any(icon => icon.StableId.Contains(prefix, StringComparison.Ordinal))); });
-            // A delayed Shell deletion notification must never prevent restoring unrelated original item positions.
-            await Attempt(() => native.PositionAsync(originals));
             await Attempt(() => { native.Dispose(); return Task.CompletedTask; });
             await Attempt(async () =>
             {
                 using var verifier = Icons(diagnosticsPath);
-                Check(IconPlacement.AtTargets(await Healthy(verifier), originals), "All original user item positions restored after Shell grid cleanup");
+                Check(IconPlacement.AtTargets(await Healthy(verifier), originals), "All original user item positions unchanged after Shell grid cleanup");
             });
             await Attempt(() =>
             {
@@ -320,8 +318,7 @@ internal static class ExplorerStabilitySmoke
                 request.Accepted = true;
             };
             var hidden = groups.SelectMany(f => f.Icons).Select(icon => icon.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
-            var coordinator = (DesktopIconCoordinator)typeof(DesktopIntegrationService)
-                .GetField("_icons", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(protection)!;
+            var coordinator = protection.IconCoordinator;
             var notify = typeof(DesktopIconCoordinator).GetMethod("OnExplorerPointer", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .CreateDelegate<Action<ExplorerPointerEvent>>(coordinator);
             protection.SetFences(groups);
@@ -335,8 +332,16 @@ internal static class ExplorerStabilitySmoke
                 animate(search);
                 Check(searchAnchor is not null && !protection.IsPresentingTransition && groups[2].IsCollapsed,
                     "The search Fence's native header action requests the search popup without expanding a group");
-                await Healthy(workspace, current => hidden.IsSubsetOf(workspace.Concealed) &&
-                    !current.Icons.Any(icon => hidden.Contains(icon.StableId)));
+                await Wait(() => coordinator.InventoryReady);
+                var nativeHiding = protectionHost.ShellHookAttached;
+                if (!nativeHiding && !canConcealFixtures)
+                    throw new InvalidOperationException("Hook lost and file concealment unsupported on this fixture volume.");
+                bool HiddenAsExpected(DesktopIconSnapshot current) => nativeHiding
+                    ? protectionHost.ShellHookAttached && workspace.Concealed.Count == 0 &&
+                        hidden.IsSubsetOf(current.Icons.Select(i => i.StableId))
+                    : !protectionHost.ShellHookAttached && hidden.SetEquals(workspace.Concealed) &&
+                        !current.Icons.Any(icon => hidden.Contains(icon.StableId));
+                await Healthy(workspace, HiddenAsExpected);
                 for (var drag = 0; drag < 2; drag++)
                 {
                     var ordinary = Find(await Healthy(workspace), ordinaryPath)!;
@@ -351,15 +356,14 @@ internal static class ExplorerStabilitySmoke
                     await Wait(() => coordinator.ExplorerPhase == ExplorerGesturePhase.Idle);
                     if (drag == 0) await Task.Delay(2800); // Cross the old quiet-return threshold including the Shell update.
                     var after = await Healthy(workspace);
-                    Check(hidden.IsSubsetOf(workspace.Concealed) && !after.Icons.Any(icon => hidden.Contains(icon.StableId)),
-                        "All writable collapsed fixtures stayed absent before the next ordinary drag");
+                    Check(HiddenAsExpected(after), "Collapsed fixtures retained the expected native or fallback state");
                     Check(workspace.PositionCounters.Batches == batches + 1, "Only the ordinary item was positioned");
                 }
                 var frames = 0;
                 coordinator.FramePresented += (_, _) => frames++;
                 animate(groups[0]);
                 await Wait(() => !protection.IsPresentingTransition && !groups[0].IsCollapsed);
-                Check(frames >= 2 && workspace.Concealed.Count == groups[1].Icons.Length,
+                Check(frames >= 2 && workspace.Concealed.Count == (nativeHiding ? 0 : groups[1].Icons.Length),
                     "A requested expand restores and animates only the selected group's icons");
                 Check(IconPlacement.AtTargets(await Healthy(workspace),
                     IconPlacement.Targets(groups, protectionHost.GetMonitorAreas(), coordinator.Metrics, groups[0].Id)),
@@ -440,7 +444,7 @@ internal static class ExplorerStabilitySmoke
         FenceIconLayout.IdentityComparer.Equals(icon.StableId, path));
     private static DesktopIconService Icons(string diagnosticsPath, ExplorerInteractionTrace? trace = null) =>
         new(new SmokeLogger<DesktopIconService>(diagnosticsPath), new SmokeLogger<DesktopDiscovery>(diagnosticsPath), trace);
-    private static async Task<DesktopIconSnapshot> Healthy(DesktopIconService icons, Func<DesktopIconSnapshot, bool>? ready = null)
+    internal static async Task<DesktopIconSnapshot> Healthy(DesktopIconService icons, Func<DesktopIconSnapshot, bool>? ready = null)
     {
         var started = Stopwatch.StartNew();
         while (started.Elapsed < TimeSpan.FromSeconds(12))

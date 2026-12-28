@@ -35,6 +35,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         ? fence.ToggleCollapsed() : fence;
     private Fence[] DisplayFences() => _fences.Select(DisplayFence).ToArray();
     private readonly DesktopIconCoordinator? _icons;
+    internal DesktopIconCoordinator IconCoordinator => _icons ?? throw new InvalidOperationException("No icon service.");
     private readonly Dictionary<Guid, (Fence Fence, FenceSurfaceLayout Layout, double Scale, FenceHit Hover, ScrollThumbMetrics? Thumb)> _rendered = [];
     private readonly Dictionary<Guid, int> _indices = [];
     private readonly InteractionPerformance _performance = new();

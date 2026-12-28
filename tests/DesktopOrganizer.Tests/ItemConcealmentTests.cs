@@ -17,12 +17,11 @@ public sealed class ItemConcealmentTests
         try
         {
             using var service = new DesktopIconService(NullLogger<DesktopIconService>.Instance,
-                NullLogger<DesktopDiscovery>.Instance, null, Path.Combine(blocked, HiddenItemsRecovery.JournalName));
+                NullLogger<DesktopDiscovery>.Instance, null, Path.Combine(blocked, HiddenItemsRecovery.JournalName)) { FileSystemOnly = true };
 
             var error = await Record.ExceptionAsync(() => service.ConcealAsync([file], TestContext.Current.CancellationToken));
 
-            // When Windows shows hidden items the service skips the operation entirely.
-            if (error is not null) Assert.IsAssignableFrom<IOException>(error);
+            Assert.IsAssignableFrom<IOException>(error);
             Assert.Empty(service.Concealed);
             Assert.False(File.GetAttributes(file).HasFlag(FileAttributes.Hidden));
         }
@@ -39,7 +38,7 @@ public sealed class ItemConcealmentTests
         try
         {
             using var service = new DesktopIconService(NullLogger<DesktopIconService>.Instance,
-                NullLogger<DesktopDiscovery>.Instance, null, journal);
+                NullLogger<DesktopDiscovery>.Instance, null, journal) { FileSystemOnly = true };
             Assert.Contains(file, service.Concealed);
             var before = service.PositionCounters;
 
@@ -63,18 +62,17 @@ public sealed class ItemConcealmentTests
         File.SetAttributes(userHidden, File.GetAttributes(userHidden) | FileAttributes.Hidden);
         try
         {
-            using (var service = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance, null, journal))
+            using (var service = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance, null, journal) { FileSystemOnly = true })
             {
                 var hidden = await service.ConcealAsync([file, userHidden, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"],
                     TestContext.Current.CancellationToken);
-                if (hidden.Count == 0) return; // "Show hidden files" is enabled on this machine: concealment is intentionally off.
                 Assert.Equal([file], hidden);
                 Assert.True((File.GetAttributes(file) & FileAttributes.Hidden) != 0);
                 Assert.Contains("item.txt", File.ReadAllText(journal));
                 Assert.DoesNotContain("user-hidden", File.ReadAllText(journal)); // never take ownership of a user's hidden file
             }
             // A new process reads the journal: the item is still known as hidden by this application.
-            using var restarted = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance, null, journal);
+            using var restarted = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance, null, journal) { FileSystemOnly = true };
             Assert.Contains(file, restarted.Concealed);
         }
         finally
@@ -98,7 +96,7 @@ public sealed class HiddenItemsRecoveryTests
         File.WriteAllText(journal, System.Text.Json.JsonSerializer.Serialize(new[] { file, Path.Combine(directory, "gone.lnk") }));
         try
         {
-            var result = HiddenItemsRecovery.RestoreAll(directory);
+            var result = HiddenItemsRecovery.RestoreAll(directory, notifyShell: false);
             Assert.Equal(1, result.Restored);
             Assert.Equal(1, result.Missing);
             Assert.Empty(result.Failed);
@@ -112,7 +110,7 @@ public sealed class HiddenItemsRecoveryTests
     public void RestoreAllWithoutJournalDoesNothing()
     {
         var directory = Directory.CreateTempSubdirectory("DesktopOrganizer-recovery-").FullName;
-        try { Assert.Equal(0, HiddenItemsRecovery.RestoreAll(directory).Restored); }
+        try { Assert.Equal(0, HiddenItemsRecovery.RestoreAll(directory, notifyShell: false).Restored); }
         finally { Directory.Delete(directory, true); }
     }
 }

@@ -38,7 +38,7 @@
                                 <TextBlock Text="{l:Tr 'Запуск вместе с Windows'}" FontSize="15" />
                                 <TextBlock Text="{l:Tr 'Автоматически запускать DesktopOrganizer в трее при входе в Windows. Только для вашего пользователя, без прав администратора.'}" Style="{StaticResource Hint}" Margin="0,6,24,0" />
                             </StackPanel>
-                            <CheckBox Grid.Column="1" IsChecked="{Binding IsStartupEnabled, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="StartupToggle" AutomationProperties.Name="{l:Tr 'Запускать DesktopOrganizer вместе с Windows'}" VerticalAlignment="Top" />
+                            <CheckBox Grid.Column="1" IsEnabled="{Binding CanChangeStartup}" IsChecked="{Binding IsStartupEnabled, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="StartupToggle" AutomationProperties.Name="{l:Tr 'Запускать DesktopOrganizer вместе с Windows'}" VerticalAlignment="Top" />
                         </Grid>
                         <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" Margin="0,14,0,0" Visibility="{Binding HasError, Converter={StaticResource BoolToVisibility}}" />
                     </StackPanel>

@@ -7,6 +7,8 @@
     <ApplicationIcon>Assets/Branding/application.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="DesktopOrganizer.Tests" />
+    <InternalsVisibleTo Include="DesktopOrganizer.Benchmarks" />
     <ProjectReference Include="../DesktopOrganizer.Core/DesktopOrganizer.Core.csproj" />
     <ProjectReference Include="../DesktopOrganizer.Infrastructure/DesktopOrganizer.Infrastructure.csproj" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.0" />

@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <stdint.h>
+#include <stdio.h>
 #if defined(_MSC_VER)
 #include <intrin.h>
 #endif
@@ -11,7 +12,6 @@
 namespace {
 
 constexpr UINT_PTR kSubclassId = 0x444F5348u;
-constexpr wchar_t kShmName[] = L"Local\\DesktopOrganizer.ShellHook.v1";
 
 HMODULE g_module = nullptr;
 UINT g_msgAttach = 0;
@@ -491,11 +491,14 @@ void DetachInExplorer(bool repaint) {
     }
 }
 
-void AttachInExplorer(HWND defView, HWND iconList) {
+void AttachInExplorer(HWND defView, HWND iconList, UINT_PTR session) {
     if (g_subclassed) return;
     if (!defView || !iconList || !IsWindow(defView) || !IsWindow(iconList)) return;
 
-    HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, kShmName);
+    wchar_t name[96];
+    if (!session || swprintf_s(name, L"Local\\DesktopOrganizer.ShellHook.v1.%016llX",
+        static_cast<unsigned long long>(session)) < 0) return;
+    HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
     if (!mapping) return;
 
     auto* state = static_cast<DoShellHookState*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(DoShellHookState)));
@@ -544,7 +547,7 @@ LRESULT CALLBACK BootstrapCallWndProc(int code, WPARAM wParam, LPARAM lParam) {
         RegisterMessages();
         const auto* cwp = reinterpret_cast<const CWPSTRUCT*>(lParam);
         if (cwp->message == g_msgAttach && !g_subclassed) {
-            AttachInExplorer(cwp->hwnd, reinterpret_cast<HWND>(cwp->lParam));
+            AttachInExplorer(cwp->hwnd, reinterpret_cast<HWND>(cwp->lParam), cwp->wParam);
         }
     }
     return CallNextHookEx(nullptr, code, wParam, lParam);
@@ -554,7 +557,7 @@ LRESULT CALLBACK BootstrapCallWndProc(int code, WPARAM wParam, LPARAM lParam) {
 
 extern "C" {
 
-__declspec(dllexport) BOOL WINAPI DO_Attach(HWND defView, HWND iconList) {
+__declspec(dllexport) BOOL WINAPI DO_AttachSession(HWND defView, HWND iconList, uint64_t session) {
     if (!defView || !iconList || !IsWindow(defView) || !IsWindow(iconList)) return FALSE;
     RegisterMessages();
     DWORD explorerPid = 0;
@@ -567,7 +570,7 @@ __declspec(dllexport) BOOL WINAPI DO_Attach(HWND defView, HWND iconList) {
     if (!bootstrapHook) return FALSE;
 
     DWORD_PTR result = 0;
-    SendMessageTimeoutW(defView, g_msgAttach, 0, reinterpret_cast<LPARAM>(iconList), SMTO_ABORTIFHUNG, 2000, &result);
+    SendMessageTimeoutW(defView, g_msgAttach, static_cast<WPARAM>(session), reinterpret_cast<LPARAM>(iconList), SMTO_ABORTIFHUNG, 2000, &result);
 
     UnhookWindowsHookEx(bootstrapHook);
     return TRUE;
@@ -577,7 +580,7 @@ __declspec(dllexport) BOOL WINAPI DO_Detach(HWND defView) {
     if (!defView || !IsWindow(defView)) return FALSE;
     RegisterMessages();
     DWORD_PTR result = 0;
-    return SendMessageTimeoutW(defView, g_msgDetach, 0, 0, SMTO_ABORTIFHUNG, 2000, &result) != 0 ? TRUE : FALSE;
+    return SendMessageTimeoutW(defView, g_msgDetach, 0, 0, SMTO_ABORTIFHUNG, 2000, &result) != 0 && result == 1 ? TRUE : FALSE;
 }
 
 __declspec(dllexport) BOOL WINAPI DO_Refresh(HWND defView) {

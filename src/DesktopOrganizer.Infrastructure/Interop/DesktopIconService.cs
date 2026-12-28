@@ -181,8 +181,11 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
     public Task ReconcileDropAsync(Func<DesktopIconSnapshot, IReadOnlyList<DesktopIconTarget>> layout,
         CancellationToken cancellationToken = default, IReadOnlySet<string>? positionScope = null) =>
         _worker.Run(() => { GetSession().ReconcileDrop(layout, cancellationToken, positionScope); return true; }, cancellationToken);
+    internal bool FileSystemOnly { get; init; }
+
     private Session GetSession()
     {
+        if (FileSystemOnly) throw new InvalidOperationException("Explorer access disabled.");
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_session is not null && _discovery.Validate(_session.Handles)) return _session;
         _session?.Dispose(); _session = null;

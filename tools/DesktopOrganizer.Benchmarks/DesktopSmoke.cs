@@ -42,13 +42,22 @@ internal static class DesktopSmoke
         using var native = Icons();
         var initial = await native.ReadAsync();
         Check(initial.Connected && initial.CanPosition && initial.Error is null, "Real icon reader connected");
-        var probes = initial.Icons.Where(i => i.StableId.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)).Take(3).ToArray();
-        Check(probes.Length == 3, "Three real Explorer shortcuts available");
+        var folder = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (!Directory.Exists(folder)) throw new InvalidOperationException("Desktop folder unavailable.");
+        var owned = new HashSet<string>(FenceIconLayout.IdentityComparer);
         DesktopIntegrationService? desktop = null;
         DesktopIconService? icons = null;
         MainWindow? window = null;
         try
         {
+            for (var index = 0; index < 3; index++)
+            {
+                var path = Path.Combine(folder, $"DesktopOrganizer-probe-{Guid.NewGuid():N}.txt");
+                using (File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) owned.Add(path);
+                DesktopDiagnostics.NotifySmokeItemChange(path);
+            }
+            var snapshot = await ExplorerStabilitySmoke.Healthy(native, s => s.Icons.Count(i => owned.Contains(i.StableId)) == owned.Count);
+            var probes = snapshot.Icons.Where(i => owned.Contains(i.StableId)).ToArray();
             var host = Host(); icons = Icons();
             desktop = Desktop(host, icons, directory);
             var vm = ViewModel(store, desktop);
@@ -61,17 +70,16 @@ internal static class DesktopSmoke
             vm.X = "1100"; vm.Y = "120"; vm.Width = "400"; vm.Height = "350"; vm.Name = "Second probe";
             vm.ApplyCommand.Execute(null);
             desktop.Start();
-            await Wait(() => desktop.Connection.IconStatus.StartsWith("Desktop icons: 52") || desktop.Connection.IconStatus.StartsWith($"Desktop icons: {initial.Icons.Count}"));
+            var coordinator = desktop.IconCoordinator;
+            await Wait(() => coordinator.InventoryReady && coordinator.ContainsIcons(owned));
             await RevealDesktop(desktop, new(800, 300));
-            var coordinator = (DesktopIconCoordinator)typeof(DesktopIntegrationService).GetField("_icons", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(desktop)!;
-            ((System.Windows.Threading.DispatcherTimer)typeof(DesktopIconCoordinator).GetField("_timer", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(coordinator)!).Stop();
             var fence = vm.Fences[0];
             await PositionThroughDropAdapter(coordinator, native, probes,
                 probes.Select((i, index) => new DesktopIconTarget(i.StableId, new(fence.X + 100 + index * 100, fence.Y + 100))).ToArray(),
                 new(fence.X + 100, fence.Y + 100));
             await Wait(() => vm.Fences[0].Icons.Length == 3);
-            Check(true, "Captured-group adapter reconciled real Shell positions with polling disabled (API/adapter replay, not real mouse/OLE or selected-set capture)");
-            Check(store.Load().Fences[0].Icons.Length == 3, "Post-move detection assigned/persisted three real icons");
+            Check(true, "Captured-group adapter reconciled real Shell positions with normal observation enabled (API/adapter replay, not real mouse/OLE or selected-set capture)");
+            Check(owned.SetEquals(store.Load().Fences[0].Icons.Select(i => i.StableId)), "Post-move detection assigned/persisted three real icons");
             await CheckPositions(native, vm.Fences[0]);
             Console.WriteLine(DesktopDiagnostics.IconVisibility(host.Handles!));
             await RevealDesktop(desktop, new(800, 300)); await Task.Delay(100);
@@ -140,7 +148,8 @@ internal static class DesktopSmoke
             vm = ViewModel(store, desktop); window = new MainWindow(vm); window.Show(); SetApplicationWindow(window);
             desktop.Start();
             await RevealDesktop(desktop, new(800, 300));
-            await Wait(() => desktop.Connection.IconStatus.StartsWith($"Desktop icons: {initial.Icons.Count}"));
+            coordinator = desktop.IconCoordinator;
+            await Wait(() => coordinator.InventoryReady && coordinator.ContainsIcons(owned));
             await WaitPositions(restartedReader, vm.Fences[0], host);
             Check(vm.Fences[0].Icons.Length == 3 && vm.Fences[0].Width == minimumWidth && vm.Fences[0].IsCollapsed, "Fresh desktop service restored collapsed state; real icons stayed parked");
             notify = typeof(Win32DesktopHost).GetMethod("NotifyInteraction", BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action<FenceInteractionEventArgs>>(host);
@@ -154,7 +163,6 @@ internal static class DesktopSmoke
             var headerAfterRestore = DesktopDiagnostics.WindowAt(new(vm.Fences[0].X + 50, vm.Fences[0].Y + 12));
             Console.WriteLine($"Header after cold icon restore: {headerAfterRestore}");
             Check(headerAfterRestore.Contains("DesktopOrganizer.FenceSurface"), "Header remains interactive after Shell restores icon positions");
-            coordinator = (DesktopIconCoordinator)typeof(DesktopIntegrationService).GetField("_icons", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(desktop)!;
             var outgoing = (await restartedReader.ReadAsync()).Icons.Single(i => i.StableId == probes[0].StableId);
             await PositionThroughDropAdapter(coordinator, restartedReader, [outgoing], [new(outgoing.StableId, new(1800, 700))], new(1800, 700));
             await Wait(() => vm.Fences[0].Icons.Length == 2);
@@ -165,15 +173,19 @@ internal static class DesktopSmoke
         }
         finally
         {
-            desktop?.Dispose(); icons?.Dispose(); window?.Close();
-            using var restoreReader = Icons();
-            await restoreReader.ReadAsync();
-            var originalTargets = initial.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray();
-            await restoreReader.PositionAsync(originalTargets);
-            restoreReader.Dispose();
+            try { desktop?.Dispose(); icons?.Dispose(); window?.Close(); }
+            finally
+            {
+                foreach (var path in owned)
+                {
+                    File.Delete(path);
+                    DesktopDiagnostics.NotifySmokeItemChange(path, deleted: true);
+                }
+            }
             using var verifier = Icons();
-            Check(IconPlacement.AtTargets(await verifier.ReadAsync(), originalTargets),
-                $"All {originalTargets.Length} original desktop item positions restored after grid restoration");
+            var after = await ExplorerStabilitySmoke.Healthy(verifier, s => s.Icons.All(i => !owned.Contains(i.StableId)));
+            Check(IconPlacement.AtTargets(after, initial.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray()),
+                "Original desktop positions unchanged after cleanup");
         }
     }
     private static void SetApplicationWindow(Window window) { Application.Current.MainWindow = window; }

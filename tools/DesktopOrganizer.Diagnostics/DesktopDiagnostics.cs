@@ -16,6 +16,47 @@ public sealed record DesktopInputDiagnostic(int X, int Y, string Capture, int Se
 [SupportedOSPlatform("windows")]
 public static class DesktopDiagnostics
 {
+    internal static bool AllowSmoke(ref string[] args)
+    {
+        if (args.Length == 0 || args[0] != "--isolated-session")
+        {
+            Console.Error.WriteLine("Use --isolated-session as the first argument only in a disposable Windows session.");
+            return false;
+        }
+        using var current = System.Diagnostics.Process.GetCurrentProcess();
+        var products = System.Diagnostics.Process.GetProcessesByName("DesktopOrganizer.App");
+        try
+        {
+            if (products.Any(product => product.SessionId == current.SessionId))
+            {
+                Console.Error.WriteLine("Exit DesktopOrganizer before running a desktop probe.");
+                return false;
+            }
+        }
+        finally { foreach (var product in products) product.Dispose(); }
+        args = args[1..];
+        return true;
+    }
+
+    internal static void SavePositions(string path, DesktopIconSnapshot snapshot)
+    {
+        if (!snapshot.Connected || snapshot.Error is not null ||
+            snapshot.Icons.Any(i => string.IsNullOrWhiteSpace(i.StableId)) ||
+            snapshot.Icons.Select(i => i.StableId).Distinct(FenceIconLayout.IdentityComparer).Count() != snapshot.Icons.Count)
+            throw new InvalidDataException("A complete, unambiguous desktop inventory is required.");
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                System.Text.Json.JsonSerializer.Serialize(stream, snapshot.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position)));
+                stream.Flush(true);
+            }
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
     /// <summary>Fingerprint of the real Shell window region; animations must leave it unchanged.</summary>
     public static string IconRegion(DesktopHandles handles)
     {

@@ -21,7 +21,7 @@ public sealed class ExplorerObservationTests
                 try
                 {
                     // No connection to Explorer: this checks only coordinator scheduling/cancellation.
-                    using var host = new Win32DesktopHost(new(NullLogger<DesktopDiscovery>.Instance), NullLogger<Win32DesktopHost>.Instance);
+                    using var host = new Win32DesktopHost(new(NullLogger<DesktopDiscovery>.Instance), NullLogger<Win32DesktopHost>.Instance) { Offline = true };
                     var icons = new PendingRead();
                     using var coordinator = new DesktopIconCoordinator(icons, host, NullLogger<DesktopIconCoordinator>.Instance, _ => throw new InvalidOperationException("No commit expected."));
                     coordinator.Start();

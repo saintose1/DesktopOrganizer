@@ -40,9 +40,8 @@ public partial class App : Application
             });
 
             builder.Logging.ClearProviders();
-            var dataDirectory = Path.GetFullPath(builder.Configuration["StorageDirectory"] ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DesktopOrganizer"));
-            _dataDirectory = dataDirectory;
+            var noDesktop = bool.TryParse(builder.Configuration["NoDesktop"], out var isolated) && isolated;
+            var dataDirectory = ResolveStorage(builder.Configuration["StorageDirectory"], noDesktop);
             // Interface language first, so even the earliest message boxes use it.
             try
             {
@@ -63,6 +62,8 @@ public partial class App : Application
                 Shutdown(restoreHidden ? 2 : 0);
                 return;
             }
+            if (noDesktop && restoreHidden) { Shutdown(2); return; }
+            if (!noDesktop) _dataDirectory = dataDirectory;
             if (restoreHidden)
             {
                 // Recovery without Explorer automation: un-hide every journaled item and exit (used by the uninstaller).
@@ -74,40 +75,32 @@ public partial class App : Application
                 Shutdown(result.Failed.Count == 0 ? 0 : 1);
                 return;
             }
-            builder.Services.AddInfrastructure(dataDirectory);
-            builder.Services.AddSingleton<IStartupRegistration>(provider => new WindowsStartupRegistration(
-                Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.App.exe"), provider.GetRequiredService<ILogger<WindowsStartupRegistration>>()));
-            builder.Services.AddSingleton<SettingsViewModel>();
-            builder.Services.AddSingleton<MainWindowViewModel>();
-            builder.Services.AddTransient<MainWindow>(); // created on open, released on close-to-tray
-            builder.Services.AddSingleton<Func<MainWindow>>(provider => provider.GetRequiredService<MainWindow>);
-            builder.Services.AddSingleton<FenceBitmapRenderer>();
-            builder.Services.AddSingleton<DesktopIntegrationService>();
-            builder.Services.AddSingleton(provider => new WindowsTrayIcon(provider.GetRequiredService<ILogger<WindowsTrayIcon>>(),
-                Path.Combine(AppContext.BaseDirectory, "Assets", "Branding", "tray.ico")));
-            builder.Services.AddSingleton<TrayApplicationService>();
-            builder.Services.AddSingleton<IDesktopIntegration>(provider => provider.GetRequiredService<DesktopIntegrationService>());
+            RegisterServices(builder.Services, dataDirectory, noDesktop);
 
             _host = builder.Build();
             _logger = _host.Services.GetRequiredService<ILogger<App>>();
             await _host.StartAsync();
 
+            if (noDesktop)
+            {
+                ShutdownMode = ShutdownMode.OnMainWindowClose;
+                MainWindow = _host.Services.GetRequiredService<MainWindow>();
+                MainWindow.Show();
+                return;
+            }
+
             var tray = _host.Services.GetRequiredService<TrayApplicationService>();
             tray.Start();
             var startInTray = bool.TryParse(builder.Configuration["StartInTray"], out var trayOnly) && trayOnly;
             if (!startInTray) tray.ShowWindow();
-            // --NoDesktop=true opens only the window (GUI checks next to a running instance never touch Explorer).
-            if (!bool.TryParse(builder.Configuration["NoDesktop"], out var noDesktop) || !noDesktop)
-            {
-                var desktop = _host.Services.GetRequiredService<DesktopIntegrationService>();
-                var vm = _host.Services.GetRequiredService<MainWindowViewModel>();
-                var programSearch = _host.Services.GetRequiredService<ProgramShortcutSearch>();
-                desktop.SearchRequested += anchor => Dispatcher.BeginInvoke(new Action(() => ShowProgramSearch(programSearch, anchor)));
-                desktop.ConfigureFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => { vm.SelectFenceForConfiguration(id); tray.ShowWindow(); }));
-                desktop.CreateFenceRequested += () => Dispatcher.BeginInvoke(new Action(() => vm.CreateFenceFromDesktop()));
-                desktop.DeleteFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => vm.DeleteFenceById(id)));
-                desktop.Start();
-            }
+            var desktop = _host.Services.GetRequiredService<DesktopIntegrationService>();
+            var vm = _host.Services.GetRequiredService<MainWindowViewModel>();
+            var programSearch = _host.Services.GetRequiredService<ProgramShortcutSearch>();
+            desktop.SearchRequested += anchor => Dispatcher.BeginInvoke(new Action(() => ShowProgramSearch(programSearch, anchor)));
+            desktop.ConfigureFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => { vm.SelectFenceForConfiguration(id); tray.ShowWindow(); }));
+            desktop.CreateFenceRequested += () => Dispatcher.BeginInvoke(new Action(() => vm.CreateFenceFromDesktop()));
+            desktop.DeleteFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => vm.DeleteFenceById(id)));
+            desktop.Start();
             if (startInTray)
             {
                 _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
@@ -128,6 +121,36 @@ public partial class App : Application
                 MessageBoxImage.Error);
             Shutdown(1);
         }
+    }
+
+    internal static string ResolveStorage(string? directory, bool noDesktop)
+    {
+        var production = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DesktopOrganizer");
+        var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory ??
+            (noDesktop ? Path.Combine(Path.GetTempPath(), "DesktopOrganizer.UI", Guid.NewGuid().ToString("N")) : production)));
+        if (noDesktop && path.Equals(production, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("--NoDesktop requires separate --StorageDirectory.");
+        return path;
+    }
+
+    internal static void RegisterServices(IServiceCollection services, string directory, bool noDesktop)
+    {
+        services.AddInfrastructure(directory, enableDesktop: !noDesktop);
+        services.AddSingleton(provider => new SettingsViewModel(provider.GetService<IStartupRegistration>(),
+            provider.GetRequiredService<ILogger<SettingsViewModel>>(), provider.GetRequiredService<IAppPreferencesStore>()));
+        services.AddSingleton<MainWindowViewModel>();
+        services.AddTransient<MainWindow>();
+        if (noDesktop) return;
+
+        services.AddSingleton<IStartupRegistration>(provider => new WindowsStartupRegistration(
+            Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.App.exe"), provider.GetRequiredService<ILogger<WindowsStartupRegistration>>()));
+        services.AddSingleton<Func<MainWindow>>(provider => provider.GetRequiredService<MainWindow>);
+        services.AddSingleton<FenceBitmapRenderer>();
+        services.AddSingleton<DesktopIntegrationService>();
+        services.AddSingleton(provider => new WindowsTrayIcon(provider.GetRequiredService<ILogger<WindowsTrayIcon>>(),
+            Path.Combine(AppContext.BaseDirectory, "Assets", "Branding", "tray.ico")));
+        services.AddSingleton<TrayApplicationService>();
+        services.AddSingleton<IDesktopIntegration>(provider => provider.GetRequiredService<DesktopIntegrationService>());
     }
 
     private void ShowProgramSearch(ProgramShortcutSearch search, DesktopPoint anchor)

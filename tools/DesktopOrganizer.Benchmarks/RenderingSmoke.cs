@@ -67,11 +67,11 @@ internal static class RenderingSmoke
             }
             var refreshed = await ReadUntilAsync(reader, snapshot => !snapshot.Icons.Any(icon => owned.Contains(icon.StableId)) &&
                 originalTargets.All(target => snapshot.Icons.Any(icon => FenceIconLayout.IdentityComparer.Equals(target.StableId, icon.StableId))));
-            if (!IconPlacement.AtTargets(refreshed, originalTargets)) await reader.PositionAsync(originalTargets);
+            if (!IconPlacement.AtTargets(refreshed, originalTargets)) throw new InvalidOperationException("Unexpected change to unrelated desktop positions.");
             reader.Dispose(); // Verify after restoring any grid flags that the reader changed.
             using var verifier = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
             await ReadUntilAsync(verifier, snapshot => IconPlacement.AtTargets(snapshot, originalTargets));
-            Console.WriteLine($"PASS: all {originalTargets.Length} original desktop item positions restored after fixture cleanup");
+            Console.WriteLine($"PASS: all {originalTargets.Length} original desktop item positions unchanged after fixture cleanup");
         }
     }
 
@@ -128,7 +128,7 @@ internal static class RenderingSmoke
             var toggle = typeof(Win32DesktopHost).GetMethod("NotifyCollapse", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<Action<Fence>>(host);
             var hover = typeof(Win32DesktopHost).GetMethod("NotifyVisualChanged", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<Action<Guid>>(host);
             var reconcile = typeof(DesktopIntegrationService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance)!;
-            var coordinator = (DesktopIconCoordinator)typeof(DesktopIntegrationService).GetField("_icons", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(desktop)!;
+            var coordinator = desktop.IconCoordinator;
             var animator = (FenceTransitionAnimator)typeof(DesktopIntegrationService).GetField("_animator", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(desktop)!;
             var requestState = typeof(DesktopIntegrationService).GetMethod("RequestStateChange", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<Func<IReadOnlyList<Fence>, bool>>(desktop);
             var animationBatches = 0;

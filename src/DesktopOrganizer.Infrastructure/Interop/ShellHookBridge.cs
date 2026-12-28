@@ -44,7 +44,10 @@ public sealed unsafe class ShellHookBridge : IDisposable
     private const uint WmQuickHide = 0x8000 + 0x101;
     private const uint WmFenceWheel = 0x8000 + 0x102;
     private const uint WmDetached = 0x8000 + 0x103;
-    private const string ShmName = "Local\\DesktopOrganizer.ShellHook.v1";
+    private readonly ulong _session = BitConverter.ToUInt64(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)) | 1UL;
+    internal string MappingName => $@"Local\DesktopOrganizer.ShellHook.v1.{_session:X16}";
+    internal bool LocalWindowsOnly { get; init; }
+    internal bool DetachConfirmed { get; private set; }
     private const string ReceiverClassPrefix = "DesktopOrganizer.ShellBridge.";
 
     private readonly ILogger<ShellHookBridge> _logger;
@@ -56,7 +59,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
     private nint _receiver;
     private ushort _classAtom;
     private nint _module;
-    private delegate* unmanaged[Stdcall]<nint, nint, int> _attachFn;
+    private delegate* unmanaged[Stdcall]<nint, nint, ulong, int> _attachFn;
     private delegate* unmanaged[Stdcall]<nint, int> _detachFn;
     private delegate* unmanaged[Stdcall]<nint, int> _refreshFn;
 
@@ -107,6 +110,9 @@ public sealed unsafe class ShellHookBridge : IDisposable
     public bool TryAttach(DesktopHandles handles)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (LocalWindowsOnly && (handles.ProcessId != Environment.ProcessId ||
+            NativeMethods.ProcessOf(handles.DefView) != Environment.ProcessId ||
+            NativeMethods.ProcessOf(handles.IconList) != Environment.ProcessId)) return false;
         if (IsAttachedTo(handles)) return true;
         Detach();
 
@@ -118,6 +124,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
 
         try
         {
+            DetachConfirmed = false;
             EnsureReceiverWindow();
             EnsureSharedMemory();
 
@@ -136,12 +143,13 @@ public sealed unsafe class ShellHookBridge : IDisposable
             if (_module == 0)
             {
                 _module = NativeLibrary.Load(_dllPath);
-                _attachFn = (delegate* unmanaged[Stdcall]<nint, nint, int>)NativeLibrary.GetExport(_module, "DO_Attach");
+                _attachFn = (delegate* unmanaged[Stdcall]<nint, nint, ulong, int>)NativeLibrary.GetExport(_module, "DO_AttachSession");
                 _detachFn = (delegate* unmanaged[Stdcall]<nint, int>)NativeLibrary.GetExport(_module, "DO_Detach");
                 _refreshFn = (delegate* unmanaged[Stdcall]<nint, int>)NativeLibrary.GetExport(_module, "DO_Refresh");
             }
 
-            if (_attachFn(handles.DefView, handles.IconList) == 0)
+            if (_attachFn is null || _detachFn is null || _refreshFn is null ||
+                _attachFn(handles.DefView, handles.IconList, _session) == 0)
             {
                 _logger.LogWarning("DesktopOrganizer.ShellHook DO_Attach returned false; falling back to out-of-process mode");
                 Volatile.Write(ref _state->Active, 0);
@@ -241,11 +249,13 @@ public sealed unsafe class ShellHookBridge : IDisposable
         if (_state is not null) Volatile.Write(ref _state->Active, 0);
         if (_handles is { } handles && _detachFn is not null && NativeMethods.IsWindow(handles.DefView))
         {
-            try { _detachFn(handles.DefView); }
+            try
+            {
+                DetachConfirmed = _state is not null && Volatile.Read(ref _state->Attached) != 0 &&
+                    _detachFn(handles.DefView) != 0 && Volatile.Read(ref _state->Attached) == 0;
+            }
             catch (Exception error) { _logger.LogDebug(error, "ShellHook DO_Detach interrupted"); }
         }
-        // Always clear stale attachment state, including when Explorer crashed and the old DefView HWND is gone.
-        if (_state is not null) Volatile.Write(ref _state->Attached, 0);
         _handles = null;
     }
 
@@ -303,7 +313,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
     {
         if (_state is not null) return;
         var size = sizeof(ShellHookSharedState);
-        _shm = MemoryMappedFile.CreateOrOpen(ShmName, size, MemoryMappedFileAccess.ReadWrite);
+        _shm = MemoryMappedFile.CreateNew(MappingName, size, MemoryMappedFileAccess.ReadWrite);
         _view = _shm.CreateViewAccessor(0, size, MemoryMappedFileAccess.ReadWrite);
         _view.SafeMemoryMappedViewHandle.AcquirePointer(ref _basePtr);
         _state = (ShellHookSharedState*)_basePtr;

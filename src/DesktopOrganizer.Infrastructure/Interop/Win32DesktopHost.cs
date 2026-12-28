@@ -171,8 +171,11 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         _monitorScales[monitor] = scale;
         return scale;
     }
+    internal bool Offline { get; init; }
+
     public bool Connect()
     {
+        if (Offline) return false;
         if (HasActiveInteraction) return Handles is not null;
         var lost = false;
         foreach (var surface in _windows.Values) if (!OwnWindow(surface.Frame) || !OwnWindow(surface.Background)) { lost = true; break; }

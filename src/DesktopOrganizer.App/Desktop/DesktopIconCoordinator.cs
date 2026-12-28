@@ -49,6 +49,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     private bool IsApplyingLayout => _state == CoordinatorState.ApplyingLayout;
     private bool IsMoving => _state == CoordinatorState.Moving;
     private bool IsStopping => _state == CoordinatorState.Stopping;
+    internal bool InventoryReady => _state == CoordinatorState.Idle && _initialized && _positioningAvailable;
+    internal bool ContainsIcons(IEnumerable<string> ids) => ids.All(_matched.ContainsKey);
     public ExplorerGesturePhase ExplorerPhase => _explorerGesture.Phase;
     private TaskCompletionSource? _idle;
     public event Action<long, double>? FramePresented;
