@@ -11,7 +11,13 @@ public sealed class ShellHookTests
     [Fact]
     public void SharedMemoryStructMatchesNativeCppAbiSize()
     {
-        Assert.Equal(3656, ShellHookBridge.SharedStateByteSize);
+        Assert.Equal(10880, ShellHookBridge.SharedStateByteSize);
+        Assert.Equal(3596, Marshal.SizeOf<ShellHookBridge.Snapshot>());
+        Assert.Equal(1548, Marshal.OffsetOf<ShellHookBridge.Snapshot>("ItemRules").ToInt32());
+        Assert.Equal(24, Marshal.OffsetOf<ShellHookBridge.ShellHookSharedState>("Session").ToInt32());
+        Assert.Equal(36, Marshal.OffsetOf<ShellHookBridge.ShellHookSharedState>("Published").ToInt32());
+        Assert.Equal(48, Marshal.OffsetOf<ShellHookBridge.ShellHookSharedState>("AckSession").ToInt32());
+        Assert.Equal(88, Marshal.OffsetOf<ShellHookBridge.ShellHookSharedState>("Slots").ToInt32());
         Assert.Equal(24, Marshal.SizeOf<FenceClipDescriptor>());
     }
 
@@ -200,6 +206,8 @@ public sealed class ShellHookTests
                 using var observed = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(bridge.MappingName);
                 using var status = observed.CreateViewAccessor();
                 var attachedOffset = Marshal.OffsetOf<ShellHookBridge.ShellHookSharedState>("Attached").ToInt32();
+                var oldSession = status.ReadUInt64(24);
+                var receiver = (nint)status.ReadUInt64(8);
                 var stillHeld = false;
                 onDraw = () =>
                 {
@@ -213,6 +221,28 @@ public sealed class ShellHookTests
                 Assert.Equal(0u, status.ReadUInt32(attachedOffset));
                 Assert.False(bridge.DetachConfirmed); // Nested request could not claim synchronous completion.
                 Assert.True(bridge.TryAttach(handles));
+                Assert.Equal(~oldSession, status.ReadUInt64(48));
+                NativeMethods.SendMessage(receiver, 0x8101, 0, unchecked((nint)oldSession));
+                Assert.Equal(1, quickHideCalls);
+                status.Write(48, oldSession);
+                Assert.True(bridge.IsAttached);
+                Assert.Throws<ArgumentException>(() => bridge.UpdateState([], [2]));
+                Assert.Throws<ArgumentException>(() => bridge.UpdateState([new() { Reserved = 1 }], []));
+                var full = new byte[ShellHookBridge.MaxItems];
+                full[^1] = 65;
+                var all = new FenceClipDescriptor[ShellHookBridge.MaxFences];
+                all[^1] = new() { Left = -1600, Top = -300, Right = 15, Bottom = 80 };
+                bridge.UpdateState(all, full);
+                using (var published = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(bridge.MappingName))
+                using (var current = published.CreateViewAccessor())
+                {
+                    var offset = 88 + (current.ReadUInt32(36) & 3) * 3596;
+                    Assert.Equal(-1600, current.ReadInt32(offset + 12 + 63 * 24));
+                    Assert.Equal(65, current.ReadByte(offset + 3595));
+                    current.Write(48, oldSession);
+                    Assert.False(bridge.IsAttached);
+                    current.Write(48, current.ReadUInt64(24));
+                }
                 bridge.Detach();
                 Assert.True(bridge.DetachConfirmed);
                 Assert.True(bridge.TryAttach(handles));
@@ -329,6 +359,20 @@ public sealed class ShellHookTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await done.Task;
+    }
+
+    [Fact]
+    public void PublicationSkipsCurrentAndPinnedSlotAcrossWrap()
+    {
+        var previous = uint.MaxValue - 9;
+        for (uint i = 0; i < 1_000_000; ++i)
+        {
+            var pin = i % 3;
+            var next = ShellHookBridge.NextPublication(previous, pin);
+            if ((next & 3) >= 3 || (next & 3) == (previous & 3) || (next & 3) == pin)
+                Assert.Fail($"Slot collision at {i}");
+            previous = next;
+        }
     }
 
     [Fact]

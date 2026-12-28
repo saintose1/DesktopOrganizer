@@ -27,13 +27,13 @@ public struct FenceClipDescriptor
 
 /// <summary>
 /// Host-side controller for DesktopOrganizer.ShellHook.dll running inside explorer.exe's desktop thread.
-/// Shares a single 4 KB memory-mapped state table for O(1) NM_CUSTOMDRAW hiding/clipping,
+/// Shares a versioned memory-mapped state table for O(1) NM_CUSTOMDRAW hiding/clipping,
 /// desktop double-click Quick-Hide, and Fence mouse-wheel scrolling.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed unsafe class ShellHookBridge : IDisposable
 {
-    public const uint ProtocolVersion = 1;
+    public const uint ProtocolVersion = 2;
     public const uint ProtocolMagic = 0x444F5348u;
     public const int MaxFences = 64;
     public const int MaxItems = 2048;
@@ -46,7 +46,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
     private const uint WmDetached = 0x8000 + 0x103;
     private ulong _session = NewSession();
     private static ulong NewSession() => BitConverter.ToUInt64(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)) | 1UL;
-    internal string MappingName => $@"Local\DesktopOrganizer.ShellHook.v1.{_session:X16}";
+    internal string MappingName => $@"Local\DesktopOrganizer.ShellHook.v2.{_session:X16}";
     internal bool LocalWindowsOnly { get; init; }
     internal bool DetachConfirmed { get; private set; }
     private const string ReceiverClassPrefix = "DesktopOrganizer.ShellBridge.";
@@ -55,14 +55,14 @@ public sealed unsafe class ShellHookBridge : IDisposable
     private readonly string _dllPath;
     private readonly string _className = ReceiverClassPrefix + Guid.NewGuid().ToString("N");
     private readonly NativeMethods.WindowProc _proc;
-    private static readonly Dictionary<nint, ShellHookBridge> Receivers = [];
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<nint, ShellHookBridge> Receivers = new();
 
     private nint _receiver;
     private ushort _classAtom;
     private nint _module;
     private delegate* unmanaged[Stdcall]<nint, nint, ulong, int> _attachFn;
     private delegate* unmanaged[Stdcall]<nint, ulong, int> _detachFn;
-    private delegate* unmanaged[Stdcall]<nint, int> _refreshFn;
+    private delegate* unmanaged[Stdcall]<nint, ulong, int> _refreshFn;
 
     private MemoryMappedFile? _shm;
     private MemoryMappedViewAccessor? _view;
@@ -70,6 +70,9 @@ public sealed unsafe class ShellHookBridge : IDisposable
     private ShellHookSharedState* _state;
     private DesktopHandles? _handles;
     private bool _disposed;
+    private int _ownerThread;
+    private Snapshot _snapshot;
+    private uint _publication;
 
     public event Action? QuickHideRequested;
     public event Action<int, int>? FenceWheelScrolled;
@@ -79,24 +82,22 @@ public sealed unsafe class ShellHookBridge : IDisposable
         !_disposed &&
         _state is not null &&
         _handles is { } handles &&
-        NativeMethods.IsWindow(handles.DefView) &&
-        NativeMethods.IsWindow(handles.IconList) &&
+        NativeMethods.ProcessOf(handles.DefView) == handles.ProcessId &&
+        NativeMethods.ProcessOf(handles.IconList) == handles.ProcessId &&
         Volatile.Read(ref _state->Active) != 0 &&
-        Volatile.Read(ref _state->Attached) != 0;
+        Volatile.Read(ref _state->Attached) == 1 && Volatile.Read(ref _state->AckSession) == _session;
 
     public bool IsAttachedTo(DesktopHandles handles) => IsAttached && _handles == handles;
 
     public bool HideAll
     {
-        get => !_disposed && _state is not null && Volatile.Read(ref _state->HideAll) != 0;
+        get => !_disposed && _state is not null && _snapshot.HideAll != 0;
         set
         {
-            if (_disposed || _state is null) return;
-            var next = value ? 1u : 0u;
-            if (Volatile.Read(ref _state->HideAll) == next) return;
-            BeginStateWrite();
-            Volatile.Write(ref _state->HideAll, next);
-            EndStateWrite();
+            if (!IsAttached || HideAll == value) return;
+            VerifyWriter();
+            _snapshot.HideAll = value ? 1u : 0u;
+            Publish();
             RequestRepaint();
         }
     }
@@ -111,6 +112,8 @@ public sealed unsafe class ShellHookBridge : IDisposable
     public bool TryAttach(DesktopHandles handles)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_receiver == 0) _ownerThread = Environment.CurrentManagedThreadId;
+        if (_ownerThread != Environment.CurrentManagedThreadId || !Environment.Is64BitProcess) return false;
         if (LocalWindowsOnly && (handles.ProcessId != Environment.ProcessId ||
             NativeMethods.ProcessOf(handles.DefView) != Environment.ProcessId ||
             NativeMethods.ProcessOf(handles.IconList) != Environment.ProcessId)) return false;
@@ -134,29 +137,28 @@ public sealed unsafe class ShellHookBridge : IDisposable
             EnsureReceiverWindow();
             EnsureSharedMemory();
 
-            BeginStateWrite();
             _state->Version = ProtocolVersion;
             _state->Magic = ProtocolMagic;
             _state->HostWindow = (ulong)_receiver;
             _state->HostPid = (uint)Environment.ProcessId;
-            _state->Active = 1;
-            _state->HideAll = 0;
-            _state->FenceCount = 0;
-            _state->ItemRuleCount = 0;
-            _state->Attached = 0;
-            EndStateWrite();
+            _state->StateSize = (uint)sizeof(ShellHookSharedState);
+            _state->Session = _session;
+            _state->Reading = uint.MaxValue;
+            _snapshot = default;
+            _publication = 0;
+            Interlocked.Exchange(ref _state->Active, 1);
 
             if (_module == 0)
             {
                 var module = NativeLibrary.Load(_dllPath);
                 try
                 {
-                    var attach = NativeLibrary.GetExport(module, "DO_AttachSession");
-                    var detach = NativeLibrary.GetExport(module, "DO_DetachSession");
-                    var refresh = NativeLibrary.GetExport(module, "DO_Refresh");
+                    var attach = NativeLibrary.GetExport(module, "DO_AttachV2");
+                    var detach = NativeLibrary.GetExport(module, "DO_DetachV2");
+                    var refresh = NativeLibrary.GetExport(module, "DO_RefreshV2");
                     _attachFn = (delegate* unmanaged[Stdcall]<nint, nint, ulong, int>)attach;
                     _detachFn = (delegate* unmanaged[Stdcall]<nint, ulong, int>)detach;
-                    _refreshFn = (delegate* unmanaged[Stdcall]<nint, int>)refresh;
+                    _refreshFn = (delegate* unmanaged[Stdcall]<nint, ulong, int>)refresh;
                     _module = module;
                 }
                 catch { NativeLibrary.Free(module); throw; }
@@ -170,15 +172,15 @@ public sealed unsafe class ShellHookBridge : IDisposable
                 return false;
             }
 
-            var attached = Volatile.Read(ref _state->Attached) != 0;
+            var attached = IsAttached;
             if (attached)
             {
                 _logger.LogInformation("Native Explorer ShellHook attached to DefView=0x{DefView:X}; ListView=0x{List:X}", handles.DefView, handles.IconList);
             }
             else
             {
-                Volatile.Write(ref _state->Active, 0);
-                _logger.LogWarning("Native Explorer ShellHook did not confirm attachment; falling back to out-of-process mode");
+                Detach();
+                _logger.LogWarning("Native Explorer ShellHook did not confirm attachment; native error {Error}", _state->Error);
             }
             return attached;
         }
@@ -192,54 +194,60 @@ public sealed unsafe class ShellHookBridge : IDisposable
 
     public void UpdateState(ReadOnlySpan<FenceClipDescriptor> fences, ReadOnlySpan<byte> itemRules, bool repaint = false)
     {
-        if (_disposed || _state is null) return;
-        var fCount = Math.Min(fences.Length, MaxFences);
-        var iCount = Math.Min(itemRules.Length, MaxItems);
+        if (!IsAttached) return;
+        VerifyWriter();
+        if (fences.Length > MaxFences || itemRules.Length > MaxItems)
+            throw new ArgumentOutOfRangeException(nameof(fences));
+        foreach (var fence in fences)
+            if (fence.Reserved != 0 || (fence.Flags & ~7u) != 0 ||
+                fence.Left > fence.Right || fence.Top > fence.Bottom ||
+                fence.Left < -16777216 || fence.Top < -16777216 || fence.Right > 16777216 || fence.Bottom > 16777216)
+                throw new ArgumentException("Invalid clip descriptor.", nameof(fences));
+        foreach (var rule in itemRules)
+            if (rule >= ItemRuleClipBase + fences.Length)
+                throw new ArgumentException("Unknown clip index.", nameof(itemRules));
 
-        if (!repaint &&
-            Volatile.Read(ref _state->FenceCount) == (uint)fCount &&
-            Volatile.Read(ref _state->ItemRuleCount) == (uint)iCount)
+        if (_snapshot.FenceCount != fences.Length || _snapshot.ItemRuleCount != itemRules.Length ||
+            !MemoryMarshal.AsBytes(fences).SequenceEqual(MemoryMarshal.AsBytes(_snapshot.Fences[..fences.Length])) ||
+            !itemRules.SequenceEqual(_snapshot.ItemRules[..itemRules.Length]))
         {
-            var sameFences = fCount == 0 || MemoryMarshal.AsBytes(fences[..fCount])
-                .SequenceEqual(new ReadOnlySpan<byte>(&_state->Fences, fCount * sizeof(FenceClipDescriptor)));
-            if (sameFences && (iCount == 0 || itemRules[..iCount].SequenceEqual(new ReadOnlySpan<byte>(_state->ItemRules, iCount))))
-                return;
+            _snapshot.FenceCount = (uint)fences.Length;
+            _snapshot.ItemRuleCount = (uint)itemRules.Length;
+            fences.CopyTo(_snapshot.Fences);
+            itemRules.CopyTo(_snapshot.ItemRules);
+            Publish();
         }
-
-        BeginStateWrite();
-        for (var i = 0; i < fCount; i++)
-            _state->Fences[i] = fences[i];
-        Volatile.Write(ref _state->FenceCount, (uint)fCount);
-
-        if (iCount > 0)
-            itemRules[..iCount].CopyTo(new Span<byte>(_state->ItemRules, MaxItems));
-        if (iCount < MaxItems)
-            new Span<byte>(_state->ItemRules + iCount, MaxItems - iCount).Clear();
-        Volatile.Write(ref _state->ItemRuleCount, (uint)iCount);
-        EndStateWrite();
-
         if (repaint) RequestRepaint();
     }
 
-    private void BeginStateWrite()
+    // Only the owning HWND thread writes. A reader pins at most one slot. Never overwrite
+    // either that slot or the current publication. Interlocked pairs with Win32 interlocked ops.
+    private void VerifyWriter()
     {
-        // Seqlock protocol: odd generation marks a write in progress; even generation marks a consistent snapshot.
-        var gen = Volatile.Read(ref _state->Generation);
-        Volatile.Write(ref _state->Generation, (gen & 1u) != 0 ? gen + 2u : gen + 1u);
-        Thread.MemoryBarrier();
+        if (Environment.CurrentManagedThreadId != _ownerThread) throw new InvalidOperationException("Wrong ShellHook thread.");
     }
 
-    private void EndStateWrite()
+    private void Publish() => Publish(ref *_state, ref _publication, in _snapshot);
+
+    internal static void Publish(ref ShellHookSharedState state, ref uint publication, in Snapshot snapshot)
     {
-        Thread.MemoryBarrier();
-        var gen = Volatile.Read(ref _state->Generation);
-        Volatile.Write(ref _state->Generation, (gen & 1u) != 0 ? gen + 1u : gen + 2u);
+        var reading = Interlocked.CompareExchange(ref state.Reading, 0, 0);
+        publication = NextPublication(publication, reading);
+        state.Slots[(int)(publication & 3)] = snapshot;
+        Interlocked.Exchange(ref state.Published, publication);
+    }
+
+    internal static uint NextPublication(uint previous, uint reading)
+    {
+        uint slot = 0;
+        while (slot == (previous & 3) || slot == reading) slot++;
+        return (unchecked(previous + 4) & ~3u) | slot;
     }
 
     public void RequestRepaint()
     {
         if (_disposed || _handles is null || _refreshFn is null || !IsAttached) return;
-        _refreshFn(_handles.DefView);
+        _refreshFn(_handles.DefView, _session);
     }
 
     public ShellHookTelemetry ReadTelemetry()
@@ -259,12 +267,13 @@ public sealed unsafe class ShellHookBridge : IDisposable
     public void Detach()
     {
         if (_state is not null) Volatile.Write(ref _state->Active, 0);
-        if (_handles is { } handles && _detachFn is not null && NativeMethods.IsWindow(handles.DefView))
+        if (_handles is { } handles && _detachFn is not null && NativeMethods.ProcessOf(handles.DefView) == handles.ProcessId)
         {
             try
             {
                 DetachConfirmed = _state is not null && Volatile.Read(ref _state->Attached) != 0 &&
-                    _detachFn(handles.DefView, _session) != 0 && Volatile.Read(ref _state->Attached) == 0;
+                    _detachFn(handles.DefView, _session) != 0 && Volatile.Read(ref _state->Attached) == 0 &&
+                    Volatile.Read(ref _state->AckSession) == ~_session;
             }
             catch (Exception error) { _logger.LogDebug(error, "ShellHook DO_Detach interrupted"); }
         }
@@ -278,7 +287,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
         Detach();
         if (_receiver != 0)
         {
-            Receivers.Remove(_receiver);
+            Receivers.TryRemove(_receiver, out _);
             NativeMethods.DestroyWindow(_receiver);
             _receiver = 0;
         }
@@ -323,7 +332,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
         if (_classAtom == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         _receiver = NativeMethods.CreateWindowEx(0, _className, "", 0, 0, 0, 0, 0, -3, 0, wc.Instance, 0); // HWND_MESSAGE
         if (_receiver == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
-        Receivers.Add(_receiver, this);
+        Receivers[_receiver] = this;
     }
 
     private void EnsureSharedMemory()
@@ -343,14 +352,17 @@ public sealed unsafe class ShellHookBridge : IDisposable
         {
             try
             {
-                if (bridge._disposed || (message != WmDetached && !bridge.IsAttached)) return 0;
+                if (message is not (WmDetached or WmQuickHide or WmFenceWheel))
+                    return NativeMethods.DefWindowProc(window, message, wParam, lParam);
+                if (bridge._disposed || unchecked((ulong)lParam) != bridge._session) return 0;
+                if (message != WmDetached && (!bridge.IsAttached || (uint)((ulong)wParam >> 32) != bridge._publication)) return 0;
                 if (message == WmQuickHide) { bridge.QuickHideRequested?.Invoke(); return 0; }
                 if (message == WmFenceWheel)
                 {
                     var raw = unchecked((uint)(long)wParam);
                     var fenceIndex = (int)(raw & 0xFFFF);
                     var delta = unchecked((short)(raw >> 16));
-                    bridge.FenceWheelScrolled?.Invoke(fenceIndex, delta);
+                    if (fenceIndex < bridge._snapshot.FenceCount && delta != 0) bridge.FenceWheelScrolled?.Invoke(fenceIndex, delta);
                     return 0;
                 }
                 if (message == WmDetached && unchecked((ulong)lParam) == bridge._session) { bridge.Detached?.Invoke(); return 0; }
@@ -369,13 +381,10 @@ public sealed unsafe class ShellHookBridge : IDisposable
         public uint Magic;
         public ulong HostWindow;
         public uint HostPid;
-        public uint Generation;
-        public uint Active;
-        public uint HideAll;
-        public uint FenceCount;
-        public uint ItemRuleCount;
-
-        public uint Attached;
+        public uint StateSize;
+        public ulong Session;
+        public uint Active, Published, Reading, Attached;
+        public ulong AckSession;
         public uint CustomDrawPrePaint;
         public uint CustomDrawItemPre;
         public uint CustomDrawSkipped;
@@ -383,10 +392,23 @@ public sealed unsafe class ShellHookBridge : IDisposable
         public uint WheelEvents;
         public uint DblClickEvents;
         public uint HitTestsFiltered;
-
-        public FenceClipArray Fences;
-        public fixed byte ItemRules[MaxItems];
+        public uint Error;
+        public SnapshotArray Slots;
     }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    internal struct Snapshot
+    {
+        public uint HideAll, FenceCount, ItemRuleCount;
+        public FenceClipArray Fences;
+        public RuleArray ItemRules;
+    }
+
+    [System.Runtime.CompilerServices.InlineArray(3)]
+    internal struct SnapshotArray { private Snapshot _element0; }
+
+    [System.Runtime.CompilerServices.InlineArray(MaxItems)]
+    internal struct RuleArray { private byte _element0; }
 
     [System.Runtime.CompilerServices.InlineArray(MaxFences)]
     internal struct FenceClipArray

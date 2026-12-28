@@ -23,7 +23,7 @@ public partial class App : Application
     private IHost? _host;
     private ILogger<App>? _logger;
     private string? _dataDirectory;
-    private Mutex? _instanceMutex;
+    private Mutex? _instanceMutex, _desktopLease;
     private bool _ownsMutex;
     private ProgramSearchWindow? _searchWindow;
 
@@ -63,7 +63,13 @@ public partial class App : Application
                 return;
             }
             if (noDesktop && restoreHidden) { Shutdown(2); return; }
-            if (!noDesktop) _dataDirectory = dataDirectory;
+            if (!noDesktop && (_desktopLease = DesktopSession.TryAcquire()) is null)
+            {
+                if (!quiet) MessageBox.Show(Texts.T("Рабочий стол уже занят другим экземпляром DesktopOrganizer."), "DesktopOrganizer");
+                Shutdown(2);
+                return;
+            }
+            if (!noDesktop && !restoreHidden) _dataDirectory = dataDirectory;
             if (restoreHidden)
             {
                 // Recovery without Explorer automation: un-hide every journaled item and exit (used by the uninstaller).
@@ -183,6 +189,7 @@ public partial class App : Application
             {
                 if (_ownsMutex) _instanceMutex?.ReleaseMutex();
                 _instanceMutex?.Dispose();
+                _desktopLease?.Dispose();
                 base.OnExit(e);
             }
         }

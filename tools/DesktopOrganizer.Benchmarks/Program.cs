@@ -16,6 +16,8 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (!DesktopDiagnostics.AllowSmoke(ref args)) return 2;
+        using var owner = DesktopSession.TryAcquire();
+        if (owner is null) { Console.Error.WriteLine("Desktop is busy."); return 2; }
         if (args.Length == 1 && args[0] == "--parking-drop-probe") return ParkingDropProbe.Run();
         if (args.Length == 2 && args[0] == "--notify-smoke-removal")
         {

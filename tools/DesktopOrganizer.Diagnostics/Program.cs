@@ -20,12 +20,16 @@ catch (Exception error)
 
 static async Task<int> RunAsync(string[] args)
 {
-if (args.FirstOrDefault() is "--isolated-session" or "--shell-hook-probe" or "--redraw-visibility" or
+var probe = args.FirstOrDefault() is "--isolated-session" or "--shell-hook-probe" or "--redraw-visibility" or
     "--composition-lease" or "--wallpaper-composition-probe" or "--drop-batch-roundtrip" or "--motion-capture" or
-    "--capture-desktop-corner" or "--background-probe" or "--position-roundtrip" or "--offscreen-roundtrip")
+    "--capture-desktop-corner" or "--background-probe" or "--position-roundtrip" or "--offscreen-roundtrip";
+if (probe)
 {
     if (!DesktopDiagnostics.AllowSmoke(ref args)) return 2;
 }
+var exclusive = probe || args.FirstOrDefault() is "--recover-desktop" or "--restore-positions";
+using var lease = exclusive ? DesktopSession.TryAcquire() : null;
+if (exclusive && lease is null) { Console.Error.WriteLine("Desktop is busy."); return 2; }
 var discovery = new DesktopDiscovery(NullLogger<DesktopDiscovery>.Instance);
 if (args.Length == 2 && args[0] is "--tray-state" or "--tray-open" or "--tray-exit" or "--tray-menu")
 {

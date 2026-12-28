@@ -71,22 +71,8 @@ inline void AtomicSet(volatile uint32_t* target, uint32_t value) {
     InterlockedExchange(reinterpret_cast<volatile LONG*>(target), static_cast<LONG>(value));
 }
 
-inline uint32_t LoadAcquire(const volatile uint32_t* target) {
-#if defined(_MSC_VER)
-    uint32_t value = *target;
-    _ReadBarrier();
-    return value;
-#else
-    return __atomic_load_n(target, __ATOMIC_ACQUIRE);
-#endif
-}
-
-inline void AcquireFence() {
-#if defined(_MSC_VER)
-    _ReadBarrier();
-#else
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
-#endif
+inline uint32_t LoadAcquire(volatile uint32_t* target) {
+    return static_cast<uint32_t>(InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(target), 0, 0));
 }
 
 void PushClipDc(HDC hdc, int savedDc, DWORD_PTR item) {
@@ -108,88 +94,68 @@ void RestoreClipDc(HDC hdc, bool matchItem, DWORD_PTR item) {
     }
 }
 
-bool TryReadItemDrawRule(uint32_t idx, bool& outHideAll, uint8_t& outRule, DoFenceClipRect& outClip, bool& outHasClip) {
-    outHideAll = false;
-    outRule = DO_ITEM_NORMAL;
-    outHasClip = false;
-    if (!g_state) return false;
+// A single writer publishes a complete slot. The single UI-thread reader announces a slot
+// and rechecks the publication before copying. Neither side waits for the other.
+DoSnapshot g_snapshot{};
+uint32_t g_publication = 0;
+bool g_haveSnapshot = false;
 
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        uint32_t gen1 = LoadAcquire(&g_state->generation);
-        if ((gen1 & 1u) != 0) {
-            YieldProcessor();
-            continue;
-        }
-
-        bool hideAll = LoadAcquire(&g_state->hideAll) != 0;
-        uint8_t rule = DO_ITEM_NORMAL;
-        DoFenceClipRect clip{};
-        bool hasClip = false;
-
-        if (!hideAll) {
-            uint32_t ruleCount = LoadAcquire(&g_state->itemRuleCount);
-            if (ruleCount > DO_MAX_ITEMS) ruleCount = DO_MAX_ITEMS;
-            if (idx < ruleCount) {
-                rule = g_state->itemRules[idx];
-                if (rule >= DO_ITEM_CLIP_BASE) {
-                    uint32_t fenceIdx = static_cast<uint32_t>(rule - DO_ITEM_CLIP_BASE);
-                    uint32_t fenceCount = LoadAcquire(&g_state->fenceCount);
-                    if (fenceCount > DO_MAX_FENCES) fenceCount = DO_MAX_FENCES;
-                    if (fenceIdx < fenceCount) {
-                        clip = g_state->fences[fenceIdx];
-                        hasClip = true;
-                    }
-                }
-            }
-        }
-
-        AcquireFence();
-        uint32_t gen2 = LoadAcquire(&g_state->generation);
-        if (gen1 == gen2) {
-            outHideAll = hideAll;
-            outRule = rule;
-            outClip = clip;
-            outHasClip = hasClip;
-            return true;
-        }
+bool ValidSnapshot(const DoSnapshot& value) {
+    if (value.hideAll > 1 || value.fenceCount > DO_MAX_FENCES || value.itemRuleCount > DO_MAX_ITEMS) return false;
+    for (uint32_t i = 0; i < value.fenceCount; ++i) {
+        const auto& f = value.fences[i];
+        if (f.reserved || (f.flags & ~7u) || f.left > f.right || f.top > f.bottom ||
+            f.left < -16777216 || f.top < -16777216 || f.right > 16777216 || f.bottom > 16777216) return false;
     }
-    return false;
+    for (uint32_t i = 0; i < value.itemRuleCount; ++i)
+        if (value.itemRules[i] >= DO_ITEM_CLIP_BASE + value.fenceCount) return false;
+    return true;
 }
 
-bool TrySnapshotFences(bool& outHideAll, uint32_t& outCount, DoFenceClipRect (&outFences)[DO_MAX_FENCES]) {
-    outHideAll = false;
-    outCount = 0;
+bool ReadSnapshot(bool fresh = false) {
     if (!g_state) return false;
-
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        uint32_t gen1 = LoadAcquire(&g_state->generation);
-        if ((gen1 & 1u) != 0) {
-            YieldProcessor();
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        uint32_t publication = LoadAcquire(&g_state->published);
+        if (g_haveSnapshot && g_publication == publication) return true;
+        uint32_t slot = publication & 3u;
+        if (slot >= 3) return false;
+        AtomicSet(&g_state->reading, slot);
+        if (publication != LoadAcquire(&g_state->published)) {
+            AtomicSet(&g_state->reading, UINT32_MAX);
             continue;
         }
-
-        bool hideAll = LoadAcquire(&g_state->hideAll) != 0;
-        uint32_t count = LoadAcquire(&g_state->fenceCount);
-        if (count > DO_MAX_FENCES) count = DO_MAX_FENCES;
-        for (uint32_t i = 0; i < count; ++i) {
-            outFences[i] = g_state->fences[i];
-        }
-
-        AcquireFence();
-        uint32_t gen2 = LoadAcquire(&g_state->generation);
-        if (gen1 == gen2) {
-            outHideAll = hideAll;
-            outCount = count;
-            return true;
-        }
+        DoSnapshot copy = g_state->slots[slot];
+        AtomicSet(&g_state->reading, UINT32_MAX);
+        if (!ValidSnapshot(copy)) return false;
+        g_snapshot = copy;
+        g_publication = publication;
+        g_haveSnapshot = true;
+        return true;
     }
-    return false;
+    return !fresh && g_haveSnapshot;
+}
+
+bool TryReadItemDrawRule(uint32_t idx, bool& hideAll, uint8_t& rule, DoFenceClipRect& clip, bool& hasClip) {
+    if (!ReadSnapshot()) return false;
+    hideAll = g_snapshot.hideAll != 0;
+    rule = idx < g_snapshot.itemRuleCount ? g_snapshot.itemRules[idx] : DO_ITEM_NORMAL;
+    hasClip = rule >= DO_ITEM_CLIP_BASE;
+    if (hasClip) clip = g_snapshot.fences[rule - DO_ITEM_CLIP_BASE];
+    return true;
+}
+
+bool TrySnapshotFences(bool& hideAll, uint32_t& count, DoFenceClipRect (&fences)[DO_MAX_FENCES]) {
+    if (!ReadSnapshot(true)) return false;
+    hideAll = g_snapshot.hideAll != 0;
+    count = g_snapshot.fenceCount;
+    for (uint32_t i = 0; i < count; ++i) fences[i] = g_snapshot.fences[i];
+    return true;
 }
 
 bool RegisterMessages() {
-    if (!g_msgAttach) g_msgAttach = RegisterWindowMessageW(L"DesktopOrganizer.ShellHook.Attach.v1");
-    if (!g_msgDetach) g_msgDetach = RegisterWindowMessageW(L"DesktopOrganizer.ShellHook.Detach.v1");
-    if (!g_msgRefresh) g_msgRefresh = RegisterWindowMessageW(L"DesktopOrganizer.ShellHook.Refresh.v1");
+    if (!g_msgAttach) g_msgAttach = RegisterWindowMessageW(L"DesktopOrganizer.ShellHook.Attach.v2");
+    if (!g_msgDetach) g_msgDetach = RegisterWindowMessageW(L"DesktopOrganizer.ShellHook.Detach.v2");
+    if (!g_msgRefresh) g_msgRefresh = RegisterWindowMessageW(L"DesktopOrganizer.ShellHook.Refresh.v2");
     return g_msgAttach && g_msgDetach && g_msgRefresh;
 }
 
@@ -274,7 +240,7 @@ LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         return reply == -1 ? DefSubclassProc(hwnd, msg, wParam, lParam) : reply;
 
     if (msg == g_msgRefresh) {
-        if (!Active()) return 0;
+        if (wParam != g_life->session || !Active()) return 0;
         if (g_iconList && IsWindow(g_iconList)) {
             InvalidateRect(g_iconList, nullptr, TRUE);
             UpdateWindow(g_iconList);
@@ -450,14 +416,14 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     HWND host = g_life->host;
                     if (Active()) {
                         AtomicInc(&g_state->dblClickEvents);
-                        PostMessageW(host, DO_WM_QUICKHIDE, 0, lParam);
+                        PostMessageW(host, DO_WM_QUICKHIDE, static_cast<WPARAM>(g_publication) << 32, static_cast<LPARAM>(g_life->session));
                         return 0;
                     }
                 }
             }
         }
 
-        if (msg == WM_MOUSEWHEEL && !LoadAcquire(&g_state->hideAll)) {
+        if (msg == WM_MOUSEWHEEL) {
             // Preserve Ctrl+Wheel desktop icon zoom!
             if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) == 0) {
                 POINT pt{ static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
@@ -479,7 +445,7 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                                     WPARAM packed = (static_cast<WPARAM>(static_cast<uint16_t>(i))) |
                                                     (static_cast<WPARAM>(static_cast<uint16_t>(delta)) << 16);
                                     AtomicInc(&g_state->wheelEvents);
-                                    PostMessageW(host, DO_WM_FENCE_WHEEL, packed, lParam);
+                                    PostMessageW(host, DO_WM_FENCE_WHEEL, packed | (static_cast<WPARAM>(g_publication) << 32), static_cast<LPARAM>(g_life->session));
                                     return 0;
                                 }
                             }
@@ -495,7 +461,9 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
 void FinishClose() {
     Lifetime* life = g_life;
+    InterlockedExchange64(reinterpret_cast<volatile LONG64*>(&g_state->ackSession), static_cast<LONG64>(~life->session));
     AtomicSet(&g_state->attached, 0);
+    g_haveSnapshot = false;
     UnmapViewOfFile(g_state);
     CloseHandle(g_shmHandle);
     g_state = nullptr;
@@ -512,6 +480,7 @@ bool DetachInExplorer(bool repaint, HWND destroyed) {
     if (!g_life) return false;
     bool first = g_phase != Phase::Closing;
     g_phase = Phase::Closing;
+    AtomicSet(&g_state->attached, 2);
     if (g_removing && destroyed == g_defView) g_viewInstalled = false;
     if (g_removing && destroyed == g_iconList) g_listInstalled = false;
     if (g_removing) return false;
@@ -521,6 +490,7 @@ bool DetachInExplorer(bool repaint, HWND destroyed) {
     if (g_listInstalled && (RemoveWindowSubclass(g_iconList, ListViewSubclassProc, kSubclassId) || destroyed == g_iconList))
         g_listInstalled = false;
     g_removing = false;
+    if (g_viewInstalled || g_listInstalled) AtomicSet(&g_state->error, ERROR_BUSY);
     if (first && repaint && OwnedBy(g_iconList, GetCurrentProcessId(), g_life->ownerThread))
         InvalidateRect(g_iconList, nullptr, TRUE);
     if (!g_viewInstalled && !g_listInstalled && HostExists(*g_life))
@@ -535,12 +505,13 @@ void AttachInExplorer(HWND defView, HWND iconList, UINT_PTR session) {
     if (InterlockedCompareExchange(&g_ownerThread, static_cast<LONG>(tid), 0)) return;
 
     wchar_t name[96];
-    swprintf_s(name, L"Local\\DesktopOrganizer.ShellHook.v1.%016llX", static_cast<unsigned long long>(session));
+    swprintf_s(name, L"Local\\DesktopOrganizer.ShellHook.v2.%016llX", static_cast<unsigned long long>(session));
     HANDLE mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, name);
     auto* state = mapping ? static_cast<DoShellHookState*>(MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(DoShellHookState))) : nullptr;
     auto* life = static_cast<Lifetime*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(Lifetime)));
     HANDLE watcher = nullptr;
-    if (life && state && state->magic == DO_SHM_MAGIC && state->version == DO_SHM_VERSION && LoadAcquire(&state->active)) {
+    if (life && state && state->magic == DO_SHM_MAGIC && state->version == DO_SHM_VERSION &&
+        state->stateSize == sizeof(DoShellHookState) && state->session == session && LoadAcquire(&state->active)) {
         life->view = defView;
         life->list = iconList;
         life->session = session;
@@ -575,10 +546,12 @@ void AttachInExplorer(HWND defView, HWND iconList, UINT_PTR session) {
     if (g_viewInstalled && g_phase == Phase::Attaching)
         g_listInstalled = SetWindowSubclass(iconList, ListViewSubclassProc, kSubclassId, session) != FALSE;
     if (!g_viewInstalled || !g_listInstalled || g_phase != Phase::Attaching || !LoadAcquire(&state->active)) {
+        AtomicSet(&state->error, ERROR_INVALID_STATE);
         DetachInExplorer(false);
         return;
     }
     g_phase = Phase::Attached;
+    InterlockedExchange64(reinterpret_cast<volatile LONG64*>(&state->ackSession), static_cast<LONG64>(session));
     AtomicSet(&state->attached, 1);
     InvalidateRect(iconList, nullptr, TRUE);
 }
@@ -597,7 +570,7 @@ LRESULT CALLBACK BootstrapCallWndProc(int code, WPARAM wParam, LPARAM lParam) {
 
 extern "C" {
 
-__declspec(dllexport) BOOL WINAPI DO_AttachSession(HWND defView, HWND iconList, uint64_t session) {
+__declspec(dllexport) BOOL WINAPI DO_AttachV2(HWND defView, HWND iconList, uint64_t session) {
     if (!defView || !iconList || !IsWindow(defView) || !IsWindow(iconList)) return FALSE;
     if (!RegisterMessages()) return FALSE;
     DWORD explorerPid = 0;
@@ -616,17 +589,17 @@ __declspec(dllexport) BOOL WINAPI DO_AttachSession(HWND defView, HWND iconList, 
     return sent != 0;
 }
 
-__declspec(dllexport) BOOL WINAPI DO_DetachSession(HWND defView, UINT_PTR session) {
+__declspec(dllexport) BOOL WINAPI DO_DetachV2(HWND defView, UINT_PTR session) {
     if (!defView || !IsWindow(defView)) return FALSE;
     if (!RegisterMessages()) return FALSE;
     DWORD_PTR result = 0;
     return SendMessageTimeoutW(defView, g_msgDetach, session, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2000, &result) != 0 && result == 1 ? TRUE : FALSE;
 }
 
-__declspec(dllexport) BOOL WINAPI DO_Refresh(HWND defView) {
+__declspec(dllexport) BOOL WINAPI DO_RefreshV2(HWND defView, UINT_PTR session) {
     if (!defView || !IsWindow(defView)) return FALSE;
     if (!RegisterMessages()) return FALSE;
-    return PostMessageW(defView, g_msgRefresh, 0, 0) != 0 ? TRUE : FALSE;
+    return PostMessageW(defView, g_msgRefresh, session, 0) != 0 ? TRUE : FALSE;
 }
 
 } // extern "C"

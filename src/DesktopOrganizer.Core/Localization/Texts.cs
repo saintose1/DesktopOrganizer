@@ -244,6 +244,7 @@ public static class Texts
         ["Сначала закройте DesktopOrganizer через трей → «Выход»: он сам вернёт скрытые ярлыки."] =
             "First close DesktopOrganizer from the tray → “Exit”: it restores hidden icons itself.",
         ["DesktopOrganizer уже запущен для этой папки данных."] = "DesktopOrganizer is already running for this data folder.",
+        ["Рабочий стол уже занят другим экземпляром DesktopOrganizer."] = "Another DesktopOrganizer instance is already using this desktop.",
         ["Скрытые ярлыки возвращены: {0}. Отсутствуют на диске: {1}."] = "Hidden icons restored: {0}. Missing on disk: {1}.",
         ["Возвращено: {0}. Не удалось вернуть {1}:\n{2}"] = "Restored: {0}. Could not restore {1}:\n{2}",
         ["Не удалось запустить DesktopOrganizer.\n{0}"] = "DesktopOrganizer could not start.\n{0}",
