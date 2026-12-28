@@ -315,7 +315,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (!TrySave(_fences.ToArray()))
             {
                 var error = Error;
-                ReplaceFence(_appearanceOriginal ?? original);
+                var baseline = _fences.Select(f =>
+                    f.Id == _appearanceOriginal?.Id ? _appearanceOriginal : f.Id == original.Id ? original : f).ToArray();
+                ApplySavedFences(baseline);
                 AppearanceEditor.Load(SelectedFence);
                 Error = error;
             }

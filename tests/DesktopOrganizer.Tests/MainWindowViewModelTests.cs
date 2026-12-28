@@ -112,6 +112,30 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(failSave ? 1 : 2, store.SaveCount);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ConcurrentDraftAndOtherGesturePublishOrRollbackBoth(bool fail)
+    {
+        var store = new FakeStore(); var desktop = new RecordingDesktop();
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        vm.CreateCommand.Execute(null); vm.CreateCommand.Execute(null);
+        var original = vm.Fences.ToArray();
+        vm.AppearanceEditor.Name = "Edited";
+        var other = original.Single(f => f.Id != vm.SelectedFence!.Id);
+        desktop.Gesture(other, InteractionPhase.Started);
+        var moved = other.WithBounds(400, 500, 300, 200);
+        desktop.Gesture(moved, InteractionPhase.Preview);
+        var edited = vm.Fences.ToArray();
+        store.FailSave = fail;
+        desktop.Gesture(moved, InteractionPhase.Completed);
+        var expected = fail ? original : edited;
+        Assert.Equal(expected, store.Result.Fences);
+        Assert.Equal(expected, desktop.Last);
+        Assert.Equal(expected, vm.Fences);
+        Assert.Equal(fail, vm.HasError);
+    }
+
     [Fact]
     public void PendingStyleFlushesOnSelectionAndSurvivesLegacyApply()
     {

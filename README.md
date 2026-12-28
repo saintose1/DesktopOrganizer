@@ -12,6 +12,10 @@ Use **Undo Quick-Hide** in the tray to recover visibility. If Explorer restarts,
 
 Wheel scrolling uses the topmost group. Above 64 groups or 2048 desktop items the layout expands to fit instead of applying partial clipping.
 
+**Fix shared shortcuts** affects other accounts. Each confirmed file has its own recovery record and backup under `shared-shortcut-backups`. Reopen the same action to finish an interrupted move. Conflicting files are left untouched.
+
+**Исправить общие ярлыки** влияет на другие учётные записи. Для каждого файла в `shared-shortcut-backups` сохраняются журнал и резервная копия. Для продолжения прерванного переноса повторите команду. При конфликте существующие файлы сохраняются.
+
 Unplugging a monitor temporarily projects missing groups onto an available display. **Bring groups on screen** in the tray saves their visible positions.
 
 При отключении монитора пропавшие группы временно отображаются на доступном экране. Команда **Вернуть группы на экран** в трее сохраняет видимые позиции.

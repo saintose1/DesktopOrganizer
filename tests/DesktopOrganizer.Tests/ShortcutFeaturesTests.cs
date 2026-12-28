@@ -57,6 +57,62 @@ public sealed class ShortcutFeaturesTests
         Assert.Equal("fixture", File.ReadAllText(shared));
     }
 
+    [Theory]
+    [InlineData("Prepared")]
+    [InlineData("Copied")]
+    [InlineData("Verified")]
+    [InlineData("Assigned")]
+    [InlineData("Archived")]
+    public void MigrationResumesPerFileAcrossCheckpoints(string phase)
+    {
+        using var root = new TestDirectory();
+        var (_, source, destination) = Arrange(root.DirectoryPath);
+        var initial = new SharedShortcutMigration(Path.GetDirectoryName(source)!, Path.GetDirectoryName(destination)!, root.DirectoryPath)
+        {
+            Checkpoint = name => { if (name == phase) throw new IOException("interrupted"); }
+        };
+        var assigned = source;
+        Assert.Throws<IOException>(() => initial.Move(source, path => { assigned = path; return true; }));
+        Assert.Equal("fixture", File.ReadAllText(assigned));
+        var restarted = new SharedShortcutMigration(Path.GetDirectoryName(source)!, Path.GetDirectoryName(destination)!, root.DirectoryPath);
+        if (phase != "Archived")
+        {
+            Assert.Equal(source, restarted.Candidate(assigned));
+            Assert.True(restarted.Move(source, path => { assigned = path; return true; }));
+        }
+        Assert.Equal(destination, assigned);
+        Assert.False(File.Exists(source));
+        Assert.Equal("fixture", File.ReadAllText(destination));
+        Assert.Null(restarted.Candidate(destination));
+        Assert.Single(Directory.EnumerateFiles(Path.Combine(root.DirectoryPath, "shared-shortcut-backups"), "*.lnk", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void ByteIdenticalReplacementAfterConfirmationIsNotTheOriginal()
+    {
+        using var root = new TestDirectory();
+        var (migration, shared, personal) = Arrange(root.DirectoryPath);
+        var confirmation = migration.Capture(shared);
+        File.Move(shared, shared + ".old");
+        File.Copy(shared + ".old", shared);
+        Assert.Throws<IOException>(() => migration.Move(confirmation, _ => true));
+        Assert.True(File.Exists(shared));
+        Assert.False(File.Exists(personal));
+    }
+
+    [Fact]
+    public void ReplacementOfAssignedDestinationBlocksSourceDisposition()
+    {
+        using var root = new TestDirectory();
+        var (migration, shared, personal) = Arrange(root.DirectoryPath);
+        Assert.Throws<IOException>(() => migration.Move(shared, _ => throw new IOException("commit uncertain")));
+        File.Move(personal, personal + ".old");
+        File.Copy(personal + ".old", personal);
+        Assert.Throws<IOException>(() => migration.Move(shared, _ => true));
+        Assert.True(File.Exists(shared));
+        Assert.True(File.Exists(personal));
+    }
+
     private static (SharedShortcutMigration Service, string Shared, string Personal) Arrange(string root)
     {
         var shared = Directory.CreateDirectory(Path.Combine(root, "shared")).FullName;

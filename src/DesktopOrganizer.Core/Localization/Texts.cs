@@ -225,8 +225,8 @@ public static class Texts
         ["Открыть"] = "Open",
         ["Не удалось открыть ярлык."] = "Could not open the shortcut.",
         ["Исправить общие ярлыки"] = "Fix shared shortcuts",
-        ["Перенести эти ярлыки на ваш личный рабочий стол? Они исчезнут с рабочих столов других учётных записей. Привязки к группам сохранятся.\n\n{0}"] =
-            "Move these shortcuts to your personal desktop? They will be removed from the desktop of other Windows accounts. Their group assignments will be kept.\n\n{0}",
+        ["Перенести эти ярлыки или завершить прерванный перенос на личный рабочий стол? Они исчезнут с рабочих столов других учётных записей. Привязки к группам сохранятся.\n\n{0}"] =
+            "Move these shortcuts to your personal desktop or finish an interrupted move? They will be removed from the desktop of other Windows accounts. Their group assignments will be kept.\n\n{0}",
         ["Перенесено общих ярлыков: {0}."] = "Shared shortcuts moved: {0}.",
         ["Не удалось завершить перенос: {0}. Проверьте права и наличие одноимённых ярлыков."] =
             "Could not finish moving: {0}. Check permissions and whether a shortcut with the same name already exists.",
