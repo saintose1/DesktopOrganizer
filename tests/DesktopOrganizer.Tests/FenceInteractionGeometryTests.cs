@@ -9,6 +9,23 @@ public sealed class FenceInteractionGeometryTests
     private static readonly DesktopArea[] Screens = [new(0, 0, 1920, 1040)];
 
     [Fact]
+    public void DpiChangesWithSameBoundsInvalidateTopology()
+    {
+        Assert.True(Infrastructure.Interop.Win32DesktopHost.Changed([(1, Screens[0], 1)], [(1, Screens[0], 1.5)]));
+        Assert.False(Infrastructure.Interop.Win32DesktopHost.Changed([(1, Screens[0], 1)], [(1, Screens[0], 1)]));
+    }
+
+    [Fact]
+    public void RemovingLeftMonitorProjectsOnlyTheTemporaryCopy()
+    {
+        var preferred = Original.WithBounds(-1300, -180, 400, 350);
+        var projected = FenceInteractionGeometry.Project(preferred, 1.5, Screens);
+        Assert.Equal(0, projected.X);
+        Assert.Equal(0, projected.Y);
+        Assert.Same(preferred, FenceInteractionGeometry.Project(preferred, 1, [new(-1500, -200, 1500, 900), Screens[0]]));
+    }
+
+    [Fact]
     public void HeaderActionsHaveIndependentSlotsAndLeaveFreeDragArea()
     {
         var header = new FenceHeaderLayout(450, 1.5, [FenceHeaderAction.ToggleCollapse, FenceHeaderAction.ToggleCollapse]);

@@ -236,6 +236,7 @@ public static class Texts
             "On: icons are hidden when the group collapses. Off: the group can reopen quickly while the pointer stays on its title bar.",
         // Tray and lifetime
         ["Превышен лимит прокрутки. Группы развёрнуты по высоте содержимого."] = "Scrolling capacity exceeded. Groups now fit their contents.",
+        ["Вернуть группы на экран"] = "Bring groups on screen",
         ["Отменить быстрое скрытие"] = "Undo Quick-Hide",
         ["Открыть DesktopOrganizer"] = "Open DesktopOrganizer",
         ["Выход"] = "Exit",

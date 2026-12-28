@@ -47,6 +47,19 @@ public static class FenceInteractionGeometry
         return KeepHeaderAccessible(original.WithBounds(x, y, width, height), scale, monitors);
     }
 
+    public static Fence Project(Fence preferred, double scale, IReadOnlyList<DesktopArea> monitors, bool fit = false)
+    {
+        if (!monitors.Any(m => m.Width > 0 && m.Height > 0)) return preferred;
+        var visible = KeepHeaderAccessible(preferred, scale, monitors);
+        if (!fit && visible == preferred) return preferred;
+        var nearest = monitors.Where(m => m.Width > 0 && m.Height > 0)
+            .MinBy(m => Math.Abs(visible.X - Math.Clamp(visible.X, m.X, m.X + m.Width)) +
+                Math.Abs(visible.Y - Math.Clamp(visible.Y, m.Y, m.Y + m.Height)));
+        var x = Math.Clamp(visible.X, nearest.X, nearest.X + Math.Max(0, nearest.Width - visible.Width));
+        var y = Math.Clamp(visible.Y, nearest.Y, nearest.Y + Math.Max(0, nearest.Height - visible.Height));
+        return visible.WithBounds(x, y, visible.Width, visible.Height);
+    }
+
     // Clamp to the union of actual monitor work areas, not its bounding rectangle (which can contain gaps).
     public static Fence KeepHeaderAccessible(Fence fence, double scale, IReadOnlyList<DesktopArea> monitors)
     {

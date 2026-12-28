@@ -65,8 +65,10 @@ if (args.Length == 2 && args[0] == "--recover-desktop")
     var present = FenceIconLayout.Match(snapshot.Icons);
     var monitors = DesktopDiagnostics.MonitorAreas();
     var pending = journal.Load();
-    var targets = pending.Where(t => present.TryGetValue(t.StableId, out var icon) &&
-        !IconPlacement.Visible(icon, monitors)).ToArray();
+    var targets = IconPlacement.SafeReturns(pending.Where(t => present.TryGetValue(t.StableId, out var icon) &&
+        !IconPlacement.Visible(icon, monitors)).ToArray(), snapshot, monitors);
+    pending = targets.Concat(pending).DistinctBy(t => t.StableId, FenceIconLayout.IdentityComparer).ToArray();
+    journal.Save(pending);
     if (targets.Length != 0) await icons.PositionDropAsync(targets);
     var verified = await icons.ReadAsync();
     if (!IconPlacement.AtTargets(verified, targets)) throw new InvalidOperationException("Recovery position readback failed; journal retained.");

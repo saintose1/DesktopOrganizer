@@ -62,10 +62,17 @@ public sealed class TrayApplicationService : IDisposable
         _retry.Tick += RetryRegistration;
         _tray.RegistrationChanged += OnRegistrationChanged;
         _tray.RestoreRequested += OnRestore;
+        _tray.RecoverGroupsRequested += OnRecoverGroups;
         _tray.OpenRequested += OnOpen;
         _tray.ExitRequested += OnExit;
         _tray.Start();
         if (_window is null) _viewModel.SetViewOpen(false);
+    }
+    private void OnRecoverGroups()
+    {
+        if (!_lifetime.CanOpen) return;
+        _desktop.RestoreVisibility();
+        _desktop.RecoverGroups();
     }
     private void OnRestore()
     {
@@ -145,6 +152,7 @@ public sealed class TrayApplicationService : IDisposable
         _retry.Tick -= RetryRegistration;
         _tray.RegistrationChanged -= OnRegistrationChanged;
         _tray.RestoreRequested -= OnRestore;
+        _tray.RecoverGroupsRequested -= OnRecoverGroups;
         _tray.OpenRequested -= OnOpen; _tray.ExitRequested -= OnExit;
         _tray.Dispose();
     }

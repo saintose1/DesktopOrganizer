@@ -94,6 +94,15 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     private nint _dpiContext;
     private DesktopArea _area, _iconArea;
     private readonly Dictionary<nint, double> _monitorScales = [];
+    private IReadOnlyList<(nint Monitor, DesktopArea Area, double Scale)> _topology = [];
+    internal IReadOnlyList<DesktopArea> WorkAreas { get; private set; } = [];
+    internal long TopologyGeneration { get; private set; }
+    private bool _displayDirty;
+    internal bool ValidCapture(nint window) => !_displayDirty && Handles is { } handles &&
+        NativeMethods.GetParent(window) == handles.Host && NativeMethods.ProcessOf(handles.Host) == handles.ProcessId &&
+        NativeMethods.GetParent(handles.IconList) == handles.DefView;
+    internal static bool Changed(IReadOnlyList<(nint, DesktopArea, double)> before,
+        IReadOnlyList<(nint, DesktopArea, double)> after) => !before.SequenceEqual(after);
     private bool _lastHoverOnDesktop = true;
     private bool _interactionEnabled = true;
     // A short drop commit must finish before a new native Fence collapse/drag mutates its proposal.
@@ -179,18 +188,25 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         RequireHost();
         return EnumerateMonitorAreas();
     }
-    public static IReadOnlyList<DesktopArea> EnumerateMonitorAreas()
+    public static IReadOnlyList<DesktopArea> EnumerateMonitorAreas() =>
+        ReadTopology().Select(m => m.Area).ToArray();
+
+    // Enumerate physical work areas and effective DPI together, including changes with identical HWND sizes.
+    private static IReadOnlyList<(nint Monitor, DesktopArea Area, double Scale)> ReadTopology()
     {
         using var dpi = new DesktopDpiScope();
-        var areas = new List<DesktopArea>();
+        var monitors = new List<(nint, DesktopArea, double)>();
         if (!NativeMethods.EnumDisplayMonitors(0, 0, (nint monitor, nint dc, ref NativeMethods.Rect bounds, nint parameter) =>
         {
             var info = new NativeMethods.MonitorInfo { Size = (uint)Marshal.SizeOf<NativeMethods.MonitorInfo>() };
-            if (NativeMethods.GetMonitorInfo(monitor, ref info))
-                areas.Add(new(info.Work.Left, info.Work.Top, info.Work.Right - info.Work.Left, info.Work.Bottom - info.Work.Top));
+            if (!NativeMethods.GetMonitorInfo(monitor, ref info)) return false;
+            var work = info.Work;
+            if (work.Right <= work.Left || work.Bottom <= work.Top) return false;
+            var scale = NativeMethods.GetDpiForMonitor(monitor, 0, out var x, out _) == 0 ? Math.Max(1, x / 96.0) : 0;
+            monitors.Add((monitor, new(work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top), scale));
             return true;
-        }, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
-        return areas;
+        }, 0) || monitors.Count == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return monitors;
     }
     /// <summary>Visible bounds of every other Fence surface, for magnetic edges while one Fence is dragged.</summary>
     internal IReadOnlyList<DesktopBounds> OtherFenceBounds(Guid id)
@@ -209,7 +225,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         using (var dpi = new DesktopDpiScope(_dpiContext))
             monitor = NativeMethods.MonitorFromPoint(new((int)Math.Clamp(fence.X + fence.Width / 2, int.MinValue, int.MaxValue), (int)Math.Clamp(fence.Y, int.MinValue, int.MaxValue)), 2);
         if (_monitorScales.TryGetValue(monitor, out var cached)) return cached;
-        using var queryDpi = new DesktopDpiScope(-2);
+        using var queryDpi = new DesktopDpiScope();
         var scale = NativeMethods.GetDpiForMonitor(monitor, 0, out var x, out _) == 0 ? Math.Max(1, x / 96.0) : DpiScale;
         if (_monitorScales.Count > 16) _monitorScales.Clear();
         _monitorScales[monitor] = scale;
@@ -222,7 +238,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         if (Offline) return false;
         if (HasActiveInteraction) return Handles is not null;
         var lost = false;
-        foreach (var surface in _windows.Values) if (!OwnWindow(surface.Frame) || !OwnWindow(surface.Background)) { lost = true; break; }
+        foreach (var surface in _windows.Values) if (!OwnWindow(surface.Frame) || !OwnWindow(surface.Background) || NativeMethods.GetParent(surface.Frame) != SurfaceParent || NativeMethods.GetParent(surface.Background) != SurfaceParent) { lost = true; break; }
         var found = Handles is not null && !lost && discovery.Validate(Handles) ? Handles : discovery.Find();
         var handlesChanged = found != Handles || lost;
         if (handlesChanged)
@@ -283,12 +299,19 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         var nextArea = new DesktopArea(origin.X, origin.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
         Check(NativeMethods.GetClientRect(Handles.IconList, out rect)); origin = new(); Check(NativeMethods.ClientToScreen(Handles.IconList, ref origin));
         var nextIconArea = new DesktopArea(origin.X, origin.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
-        var geometryChanged = nextArea != _area || nextIconArea != _iconArea;
+        var topology = ReadTopology();
+        var geometryChanged = nextArea != _area || nextIconArea != _iconArea || _displayDirty || Changed(_topology, topology);
         _area = nextArea;
         _iconArea = nextIconArea;
         if (handlesChanged || geometryChanged)
         {
+            ++TopologyGeneration;
+            _topology = topology;
+            WorkAreas = topology.Select(m => m.Area).ToArray();
+            _displayDirty = false;
             _monitorScales.Clear();
+            foreach (var monitor in topology) if (monitor.Scale > 0) _monitorScales[monitor.Monitor] = monitor.Scale;
+            if (!handlesChanged) InvalidateInventory();
             _lastHoverOnDesktop = true;
             _iconEvents.HoverCoalesceMs = 16;
         }
@@ -728,6 +751,12 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             }
             if (Inputs.TryGetValue(window, out var entry))
             {
+                if (message is 0x7E or 0x2E0 or 0x2E2 or 0x2E3 or 0x1A)
+                {
+                    entry.Host._displayDirty = true;
+                    entry.Host._monitorScales.Clear();
+                    entry.Input.Cancel();
+                }
                 if (message == 0x82) { Inputs.Remove(window); entry.Host._destroying.Add(window); }
                 try { if (entry.Input.Process(message, lParam, out var result)) return result; }
                 catch (Exception exception) { entry.Host._logger.LogError(exception, "Desktop mouse interaction failed"); entry.Input.Cancel(); }

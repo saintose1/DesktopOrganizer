@@ -100,6 +100,59 @@ public static class IconPlacement
         return displaced is null ? [] : displaced.ToArray();
     }
 
+    private static bool Fits(DesktopBounds b, IReadOnlyList<DesktopArea> monitors) => b.Width > 0 && b.Height > 0 &&
+        monitors.Any(m => b.X >= m.X && b.Y >= m.Y && b.X + b.Width <= m.X + m.Width && b.Y + b.Height <= m.Y + m.Height);
+
+    // Keep unavailable items in pending. Only send verified identities with a complete visible destination.
+    public static DesktopIconTarget[] SafeReturns(IReadOnlyList<DesktopIconTarget> pending, DesktopIconSnapshot snapshot,
+        IReadOnlyList<DesktopArea> monitors, CancellationToken token = default)
+    {
+        if (!snapshot.Connected || !snapshot.CanPosition || snapshot.Error != null || monitors.Count == 0 || pending.Count == 0) return [];
+        var icons = FenceIconLayout.Match(snapshot.Icons);
+        if (icons.Count != snapshot.Icons.Count) return [];
+        var occupied = snapshot.Icons.Where(i => Visible(i, monitors)).ToDictionary(i => i.StableId, i => i.Bounds, FenceIconLayout.IdentityComparer);
+        var result = new List<DesktopIconTarget>();
+        var grid = snapshot.Metrics.Validated();
+        foreach (var target in pending)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!icons.TryGetValue(target.StableId, out var item)) continue;
+            var bounds = item.Bounds;
+            var dx = bounds.X - item.Position.X;
+            var dy = bounds.Y - item.Position.Y;
+            occupied.Remove(target.StableId);
+            bool Free(DesktopBounds b) => Fits(b, monitors) && !occupied.Values.Any(o =>
+                b.X < o.X + o.Width && b.X + b.Width > o.X && b.Y < o.Y + o.Height && b.Y + b.Height > o.Y);
+            var proposed = bounds with { X = target.Position.X + dx, Y = target.Position.Y + dy };
+            var best = proposed;
+            if (!Free(best))
+            {
+                double distance = double.PositiveInfinity;
+                foreach (var m in monitors)
+                {
+                    var sx = Math.Max(grid.StepX, bounds.Width);
+                    var sy = Math.Max(grid.StepY, bounds.Height);
+                    for (double y = m.Y; y + bounds.Height <= m.Y + m.Height; y += sy)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        for (double x = m.X; x + bounds.Width <= m.X + m.Width; x += sx)
+                        {
+                            var d = Math.Abs(x - proposed.X) + Math.Abs(y - proposed.Y);
+                            var cell = bounds with { X = x, Y = y };
+                            if (d >= distance || !Free(cell)) continue;
+                            best = cell;
+                            distance = d;
+                        }
+                    }
+                }
+                if (!double.IsFinite(distance)) { occupied[target.StableId] = bounds; continue; }
+            }
+            occupied[target.StableId] = best;
+            result.Add(new(target.StableId, new(best.X - dx, best.Y - dy)));
+        }
+        return result.ToArray();
+    }
+
     public static bool Visible(DesktopIcon icon, IReadOnlyList<DesktopArea> monitors) =>
         monitors.Any(m => icon.Bounds.X < m.X + m.Width && icon.Bounds.X + icon.Bounds.Width > m.X &&
             icon.Bounds.Y < m.Y + m.Height && icon.Bounds.Y + icon.Bounds.Height > m.Y);
@@ -110,7 +163,7 @@ public static class IconPlacement
         if (!verified.Connected || !verified.CanPosition || verified.Error is not null) return pending;
         var present = FenceIconLayout.Match(verified.Icons);
         return pending.Where(t => stillHidden?.Contains(t.StableId) == true ||
-            !present.TryGetValue(t.StableId, out var icon) || !Visible(icon, monitors) ||
+            !present.TryGetValue(t.StableId, out var icon) || !Fits(icon.Bounds, monitors) ||
             Math.Abs(t.Position.X - icon.Position.X) + Math.Abs(t.Position.Y - icon.Position.Y) > 2).ToArray();
     }
 

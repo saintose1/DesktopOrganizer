@@ -12,6 +12,10 @@ Use **Undo Quick-Hide** in the tray to recover visibility. If Explorer restarts,
 
 Wheel scrolling uses the topmost group. Above 64 groups or 2048 desktop items the layout expands to fit instead of applying partial clipping.
 
+Unplugging a monitor temporarily projects missing groups onto an available display. **Bring groups on screen** in the tray saves their visible positions.
+
+При отключении монитора пропавшие группы временно отображаются на доступном экране. Команда **Вернуть группы на экран** в трее сохраняет видимые позиции.
+
 Колесо управляет верхней группой. При превышении 64 групп или 2048 значков рабочего стола группы расширяются по содержимому. Частичная обрезка отключена.
 
 Команда **Отменить быстрое скрытие** в трее возвращает видимость. После перезапуска Explorer приложение повторяет регистрацию трея. При нескольких сбоях откроется окно настроек.

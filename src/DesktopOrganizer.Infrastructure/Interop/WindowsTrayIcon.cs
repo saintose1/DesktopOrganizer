@@ -23,6 +23,7 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
     public event Action? OpenRequested;
     public event Action? ExitRequested;
     public event Action? RestoreRequested;
+    public event Action? RecoverGroupsRequested;
     public event Action? RegistrationChanged;
     public bool Registered { get; private set; }
 
@@ -98,6 +99,7 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
                 if (((long)wParam & 0xffff) == 1) owner.OpenRequested?.Invoke();
                 else if (((long)wParam & 0xffff) == 2) owner.ExitRequested?.Invoke();
                 else if (((long)wParam & 0xffff) == 3) owner.RestoreRequested?.Invoke();
+                else if (((long)wParam & 0xffff) == 4) owner.RecoverGroupsRequested?.Invoke();
                 return 0;
             }
             if (message == Callback)
@@ -120,6 +122,7 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
         {
             if (!TrayNative.AppendMenu(menu, 0, 1, Texts.T("Открыть DesktopOrganizer")) ||
                 !TrayNative.AppendMenu(menu, 0, 3, Texts.T("Отменить быстрое скрытие")) ||
+                !TrayNative.AppendMenu(menu, 0, 4, Texts.T("Вернуть группы на экран")) ||
                 !TrayNative.AppendMenu(menu, 0, 2, Texts.T("Выход"))) throw new Win32Exception(Marshal.GetLastWin32Error());
             NativeMethods.GetCursorPos(out var point);
             NativeMethods.SetForegroundWindow(_window);
@@ -127,7 +130,7 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
             NativeMethods.PostMessage(_window, 0, 0, 0);
         }
         finally { TrayNative.DestroyMenu(menu); }
-        if (selected is 1 or 2 or 3) NativeMethods.PostMessage(_window, 0x111, (nint)selected, 0);
+        if (selected is 1 or 2 or 3 or 4) NativeMethods.PostMessage(_window, 0x111, (nint)selected, 0);
     }
     public void Dispose()
     {

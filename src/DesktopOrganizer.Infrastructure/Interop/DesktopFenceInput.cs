@@ -84,7 +84,7 @@ internal sealed class DesktopFenceInput(Win32DesktopHost host, nint window)
         var pointer = host.GetPointer();
         if (Active)
         {
-            if (NativeMethods.GetCapture() != window || (NativeMethods.GetAsyncKeyState(0x1B) & 0x8000) != 0) { Cancel(); return; }
+            if (!host.ValidCapture(window) || NativeMethods.GetCapture() != window || (NativeMethods.GetAsyncKeyState(0x1B) & 0x8000) != 0) { Cancel(); return; }
             if ((NativeMethods.GetAsyncKeyState(1) & 0x8000) == 0) { Finish(); return; }
             Preview(pointer);
         }
@@ -101,12 +101,14 @@ internal sealed class DesktopFenceInput(Win32DesktopHost host, nint window)
             next = FenceInteractionGeometry.KeepHeaderAccessible(FenceSnapping.Snap(next,
                 FenceInteractionGeometry.VisibleHeight(next, _gestureScale), _neighbours, _monitors, _gestureScale), _gestureScale, _monitors);
         next = FenceIconLayout.ConstrainResize(next, _original, _gesture, _metrics, _gestureScale, allowScroll: host.CanClip);
+        next = FenceInteractionGeometry.KeepHeaderAccessible(next, _gestureScale, _monitors);
         if (next != Fence) host.NotifyInteraction(new(next, InteractionPhase.Preview) { Hit = _gesture });
     }
 
     private void Finish()
     {
         if (!Active) return;
+        if (!host.ValidCapture(window)) { Cancel(); return; }
         var pointer = host.GetPointer();
         Preview(pointer); // Include the final position even if no last WM_MOUSEMOVE arrived.
         var original = _original;

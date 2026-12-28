@@ -40,7 +40,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     private CoordinatorState _state;
     private bool _initialized, _disposed, _positioningAvailable, _requested, _recoveryLoaded;
     private DispatcherOperation? _scheduled;
-    private long _revision, _explorerGeneration;
+    private long _revision, _explorerGeneration, _topologyGeneration;
     private readonly ExplorerGesture _explorerGesture = new();
     private Task? _selectionRead;
     private CancellationTokenSource? _observationRead;
@@ -177,8 +177,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     private void OnHostEnvironmentChanged()
     {
         if (_disposed || IsStopping) return;
-        if (_explorerGeneration != _host.ExplorerGeneration)
+        if (_explorerGeneration != _host.ExplorerGeneration || _topologyGeneration != _host.TopologyGeneration)
         {
+            _topologyGeneration = _host.TopologyGeneration;
             _explorerGeneration = _host.ExplorerGeneration;
             ++_revision;
             _observationRead?.Cancel();
@@ -338,9 +339,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             if (available && !Busy() && _recovery.Count != 0)
             {
                 var assigned = _fences.SelectMany(f => f.Icons).Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
-                if (_recovery.Any(t => !assigned.Contains(t.StableId) && _matched.TryGetValue(t.StableId, out var item) &&
-                    !OnMonitors(item) && _monitors.Any(m => t.Position.X >= m.X && t.Position.X < m.X + m.Width &&
-                        t.Position.Y >= m.Y && t.Position.Y < m.Y + m.Height)))
+                var stranded = _recovery.Where(t => !assigned.Contains(t.StableId) &&
+                    _matched.TryGetValue(t.StableId, out var item) && !OnMonitors(item)).ToArray();
+                if (IconPlacement.SafeReturns(stranded, snapshot, _monitors).Length != 0)
                 {
                     QueueAll();
                     return;
@@ -562,7 +563,10 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             LoadRecovery(); _monitors = _host.GetMonitorAreas();
             var targets = IconPlacement.Targets(_fences, _monitors, Metrics, scrollOffsets: _scrollOffsets);
             var ids = targets.Select(t => t.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
-            var orphaned = _recovery.Where(t => !ids.Contains(t.StableId)).ToArray();
+            var orphaned = IconPlacement.SafeReturns(_recovery.Where(t => !ids.Contains(t.StableId)).ToArray(),
+                new(true, true, _matched.Values.ToArray(), Metrics), _monitors);
+            if (orphaned.Length > 0)
+                WriteRecovery(orphaned.Concat(_recovery).DistinctBy(t => t.StableId, FenceIconLayout.IdentityComparer).ToArray());
             var batch = new MoveBatch(Math.Max(1, targets.Count + orphaned.Length)) { Recovery = IconPlacement.ReturnPositions(_fences), Verified = true };
             foreach (var target in FenceIconLayout.ChangedTargets(targets.Concat(orphaned).ToArray(), _matched.Values.ToArray())) batch.Add(target);
             Enqueue(batch);
@@ -786,9 +790,13 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                 _logger.LogWarning("Complete Shell inventory unavailable on exit; return journal retained");
                 return;
             }
-            var targets = FenceIconLayout.ChangedTargets(returns, snapshot.Icons);
+            var areas = _icons is DesktopIconService ? Win32DesktopHost.EnumerateMonitorAreas() : _monitors;
+            var destinations = IconPlacement.SafeReturns(returns, snapshot, areas);
+            returns = destinations.Concat(returns).DistinctBy(t => t.StableId, FenceIconLayout.IdentityComparer).ToArray();
+            WriteRecovery(returns);
+            var targets = FenceIconLayout.ChangedTargets(destinations, snapshot.Icons);
             var verified = await _transaction.PositionVerifiedAsync(targets, drop: true);
-            WriteRecovery(IconPlacement.Unresolved(returns, verified, _host.GetMonitorAreas(), ConcealedIds()));
+            WriteRecovery(IconPlacement.Unresolved(returns, verified, _icons is DesktopIconService ? Win32DesktopHost.EnumerateMonitorAreas() : areas, ConcealedIds()));
             _logger.LogInformation("Exit recovery: {Pending} positions pending", _recovery.Count);
         }
         catch
@@ -823,8 +831,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                 if (returns.Length == 0) return;
                 var snapshot = await _icons.ReadAsync(deadline);
                 if (!snapshot.Connected || !snapshot.CanPosition || snapshot.Error is not null) return;
-                var present = FenceIconLayout.Match(snapshot.Icons);
-                var targets = FenceIconLayout.ChangedTargets(returns.Where(t => present.ContainsKey(t.StableId)).ToArray(), snapshot.Icons);
+                var monitors = native is null ? _monitors : Win32DesktopHost.EnumerateMonitorAreas();
+                var destinations = IconPlacement.SafeReturns(returns, snapshot, monitors, deadline);
+                var targets = FenceIconLayout.ChangedTargets(destinations, snapshot.Icons);
                 if (targets.Count != 0) await _icons.PositionAsync(targets, deadline);
             }, deadline);
             task.Wait(deadline);

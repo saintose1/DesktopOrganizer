@@ -77,6 +77,22 @@ public sealed class IconPlacementTests
         Assert.Equal(40, fence.Icons[0].OffsetX);
     }
     [Fact]
+    public void SafeReturnsUseActualGlyphBoundsAndReserveFreeCells()
+    {
+        DesktopArea[] monitors = [new(-300, 10, 300, 100)];
+        DesktopIcon Item(int n, int x) => new(n, n.ToString(), "item", default, new(x + 10, 15), new(x, 10, 100, 100));
+        var snapshot = new DesktopIconSnapshot(true, true, [Item(0, -300), Item(1, -900), Item(2, -1100), Item(3, -1200)],
+            new(100, 100, 100, 100));
+        DesktopIconTarget[] pending = [new("1", new(-295, 15)), new("2", new(100, 20)), new("3", new(-290, 15))];
+        var targets = IconPlacement.SafeReturns(pending, snapshot, monitors, TestContext.Current.CancellationToken);
+        Assert.Equal([new DesktopIconTarget("1", new(-190, 15)), new("2", new(-90, 15))], targets);
+        Assert.Empty(IconPlacement.SafeReturns(pending, snapshot, [], TestContext.Current.CancellationToken));
+        Assert.Empty(IconPlacement.SafeReturns(pending, snapshot, [new(-300, 10, 100, 100)], TestContext.Current.CancellationToken));
+        Assert.Empty(IconPlacement.SafeReturns(pending, snapshot with { Icons = [Item(1, -900), Item(1, -1000)] }, monitors, TestContext.Current.CancellationToken));
+        Assert.Equal(3, IconPlacement.Unresolved(pending, snapshot, monitors).Count);
+    }
+
+    [Fact]
     public void ParkingRequiresAvailableMonitors() => Assert.Throws<ArgumentException>(() => IconPlacement.Parking([], 0, IconGridMetrics.Default));
     [Fact]
     public void ParkingDoesNotOverflowAtLargeSlot() => Assert.InRange(IconPlacement.Parking(Monitors, 100000, IconGridMetrics.Default).X, int.MinValue, int.MaxValue);

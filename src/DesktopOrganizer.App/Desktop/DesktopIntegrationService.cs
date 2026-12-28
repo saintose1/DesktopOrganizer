@@ -33,13 +33,20 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private Fence DisplayFence(Fence fence)
     {
         if (fence.IsCollapsed && _hoverStates.TryGetValue(fence.Id, out var hover) && hover.Expanded) fence = fence.ToggleCollapsed();
-        if (fence.Icons.IsEmpty || _host.Handles is null) return fence;
+        if (_host.Handles is null) return fence;
         var scale = _host.GetScale(fence);
+        if (_host.WorkAreas.Count > 0)
+        {
+            fence = FenceInteractionGeometry.Project(fence, scale, _host.WorkAreas);
+            scale = _host.GetScale(fence);
+        }
+        if (fence.Icons.IsEmpty) return fence;
         var metrics = _icons?.Metrics ?? IconGridMetrics.Default;
         var clip = _host.CanClip;
         if (_layout.TryGetValue(fence.Id, out var cached) && cached.Source == fence &&
             cached.Metrics == metrics && cached.Scale == scale && cached.Clip == clip) return cached.Display;
         var arranged = FenceIconLayout.Arrange(fence, metrics, scale, clip);
+        arranged = FenceInteractionGeometry.KeepHeaderAccessible(arranged, scale, _host.WorkAreas);
         _layout[fence.Id] = (fence, arranged, metrics, scale, clip);
         return arranged;
     }
@@ -113,6 +120,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     }
     private void OnHostEnvironmentChanged()
     {
+        _layout.Clear();
         _surfacesDirty = true;
         if (!_disposed && _host.Handles is not null) _icons?.SetFences(DisplayFences());
     }
@@ -166,11 +174,27 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         _icons?.SetFences(DisplayFences());
         RefreshHoverPointer();
     }
-    private bool RequestStateChange(IReadOnlyList<Fence> fences)
+    internal void RecoverGroups()
     {
-        // Coordinator works with displayed expansion; persistence retains manual collapse.
+        if (_disposed || !_interactionAllowed || _phase != PresentationPhase.Idle || _host.Handles is null) return;
+        var areas = _host.GetMonitorAreas();
+        var recovered = _fences.Select(f => FenceInteractionGeometry.Project(f, _host.GetScale(f), areas, fit: true)).ToArray();
+        RequestStateChange(recovered, reposition: true);
+    }
+    private bool RequestStateChange(IReadOnlyList<Fence> fences) => RequestStateChange(fences, reposition: false);
+    private bool RequestStateChange(IReadOnlyList<Fence> fences, bool reposition)
+    {
         var request = new FenceStateChangeRequest(fences.Select(f =>
-            _hoverStates.TryGetValue(f.Id, out var hover) && hover.Expanded ? ManualFence(f) : f).ToArray());
+        {
+            if (_hoverStates.TryGetValue(f.Id, out var hover) && hover.Expanded) f = ManualFence(f);
+            if (reposition || !_indices.TryGetValue(f.Id, out var index)) return f;
+            // Drop, rename, auto-sort and collapse must not commit an emergency monitor projection.
+            var preferred = _fences[index];
+            var projected = DisplayFence(preferred);
+            if (projected.X != preferred.X || projected.Y != preferred.Y)
+                f = f.WithBounds(preferred.X, preferred.Y, f.Width, f.Height);
+            return f;
+        }).ToArray());
         StateChangeRequested?.Invoke(this, request);
         return request.Accepted;
     }
@@ -340,9 +364,13 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         {
         var original = _gestureOriginal;
         var final = args.Phase == InteractionPhase.Cancelled ? original : _preview ?? args.Fence;
-        if (args.Phase == InteractionPhase.Completed && !final.Icons.IsEmpty &&
-            (original.Width != final.Width || original.Height != final.Height))
-            final = FenceIconLayout.Arrange(final, _icons?.Metrics ?? IconGridMetrics.Default, _gestureScale, allowScroll: _host.CanClip);
+            if (args.Phase == InteractionPhase.Completed)
+            {
+                _gestureScale = _host.GetScale(final);
+                if (!final.Icons.IsEmpty)
+                    final = FenceIconLayout.Arrange(final, _icons?.Metrics ?? IconGridMetrics.Default, _gestureScale, allowScroll: _host.CanClip);
+                final = FenceInteractionGeometry.KeepHeaderAccessible(final, _gestureScale, _host.GetMonitorAreas());
+            }
         if (_icons is not null && !final.Icons.IsEmpty)
         {
             var displayedFinal = DisplayFence(final);
