@@ -1,5 +1,6 @@
 using System.Windows.Threading;
 using DesktopOrganizer.Core.Desktop;
+using DesktopOrganizer.Core.Localization;
 using DesktopOrganizer.Core.Models;
 using Microsoft.Extensions.Logging;
 
@@ -16,6 +17,17 @@ public sealed partial class DesktopIconCoordinator
     /// drop); items this application hid that no longer belong to a collapsed group are returned to their place.
     /// </summary>
     private async Task SettleConcealmentAsync()
+    {
+        try { await SettleHiddenItemsAsync(); }
+        catch (IncompleteRevealException e)
+        {
+            _logger.LogWarning("Incomplete reveal. Requested={Requested}, restored={Restored}, verified={Verified}",
+                e.Requested, e.AttributesRestored, e.PositionVerified);
+            SetStatus(Texts.T("Часть значков не удалось вернуть. Проверьте доступ к файлам и повторите восстановление."));
+        }
+    }
+
+    private async Task SettleHiddenItemsAsync()
     {
         if (_concealment is null || Busy() || _monitors.Count == 0 || !Enabled) return;
         var concealed = ConcealedIds();

@@ -72,8 +72,17 @@ public partial class App : Application
             if (!noDesktop && !restoreHidden) _dataDirectory = dataDirectory;
             if (restoreHidden)
             {
-                // Recovery without Explorer automation: un-hide every journaled item and exit (used by the uninstaller).
-                var result = HiddenItemsRecovery.RestoreAll(dataDirectory);
+                bool Confirm(string path) => MessageBox.Show(
+                    Texts.F("Нет подтверждения, что этот объект скрыл DesktopOrganizer. Сделать его видимым?\n{0}", path),
+                    "DesktopOrganizer", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+                HiddenItemsRecoveryResult result;
+                try { result = HiddenItemsRecovery.RestoreAll(dataDirectory, quiet ? null : Confirm); }
+                catch (Exception)
+                {
+                    if (!quiet) MessageBox.Show(Texts.T("Не удалось проверить или записать журнал скрытых значков."), "DesktopOrganizer");
+                    Shutdown(1);
+                    return;
+                }
                 if (!quiet) MessageBox.Show(result.Failed.Count == 0
                     ? Texts.F("Скрытые ярлыки возвращены: {0}. Отсутствуют на диске: {1}.", result.Restored, result.Missing)
                     : Texts.F("Возвращено: {0}. Не удалось вернуть {1}:\n{2}", result.Restored, result.Failed.Count, string.Join("\n", result.Failed.Take(10))),
@@ -201,10 +210,14 @@ public partial class App : Application
         {
             _host?.Services.GetService<TrayApplicationService>()?.AllowSessionExit();
             _host?.Services.GetService<DesktopIntegrationService>()?.RestoreForSessionEnding();
-            if (_dataDirectory is not null)
+            if (_dataDirectory is not null && _host?.Services.GetService<IDesktopIconService>() is DesktopIconService icons)
             {
-                var result = HiddenItemsRecovery.RestoreAll(_dataDirectory);
-                if (result.Restored != 0 || result.Failed.Count != 0)
+                var recovery = icons.RestoreForLogoffAsync();
+                if (!recovery.Wait(TimeSpan.FromMilliseconds(1200)))
+                {
+                    _logger?.LogWarning("Hidden recovery still pending at logoff");
+                }
+                else if (recovery.Result is { } result && (result.Restored != 0 || result.Failed.Count != 0))
                     _logger?.LogInformation("Session ending restored hidden items: Restored={Restored}; Missing={Missing}; Failed={Failed}",
                         result.Restored, result.Missing, result.Failed.Count);
             }

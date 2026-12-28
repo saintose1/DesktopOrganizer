@@ -38,11 +38,22 @@ public interface IDesktopItemConcealment
 {
     /// <summary>Items currently hidden by this application (journaled; survives restarts).</summary>
     IReadOnlyCollection<string> Concealed { get; }
+
+    bool HasPendingRecovery => Concealed.Count != 0;
     /// <summary>Hides the given items; returns those actually hidden by this call.</summary>
     Task<IReadOnlyList<string>> ConcealAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default);
     /// <summary>
     /// Clears the attribute and returns the items into the view at the given positions within one Shell redraw
     /// lease, so Explorer's interim placement is never presented. A null position leaves Explorer's placement.
     /// </summary>
+    /// <exception cref="IncompleteRevealException">Some attributes or positions were not confirmed.</exception>
     Task RevealAsync(IReadOnlyList<(string Id, DesktopPoint? Position)> items, CancellationToken cancellationToken = default);
+}
+
+public sealed class IncompleteRevealException(int requested, int restored, int verified)
+    : IOException("Desktop item recovery is incomplete.")
+{
+    public int Requested { get; } = requested;
+    public int AttributesRestored { get; } = restored;
+    public int PositionVerified { get; } = verified;
 }

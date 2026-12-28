@@ -615,6 +615,8 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         if (_icons is not null) { _icons.StatusChanged -= OnIconStatusChanged; _icons.FramePresented -= OnFramePresented; _icons.GestureSettled -= RefreshHoverPointer; }
         _disposed = true; _rendered.Clear(); _renderer.Clear();
     }
+    public bool RecoveryPending => _icons?.RecoveryPending == true;
+
     public async Task PrepareExitAsync()
     {
         var started = Stopwatch.GetTimestamp();

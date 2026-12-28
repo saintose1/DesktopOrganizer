@@ -1,3 +1,4 @@
+using DesktopOrganizer.Core.Desktop;
 using DesktopOrganizer.Infrastructure.Interop;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -35,7 +36,7 @@ public sealed class ItemConcealmentTests
         try
         {
             using var service = new DesktopIconService(NullLogger<DesktopIconService>.Instance,
-                NullLogger<DesktopDiscovery>.Instance, null, Path.Combine(blocked, HiddenItemsRecovery.JournalName)) { FileSystemOnly = true };
+                NullLogger<DesktopDiscovery>.Instance, null, Path.Combine(blocked, HiddenItemsRecovery.JournalName)) { FileSystemOnly = true, FixtureRoot = directory.FullName };
 
             var error = await Record.ExceptionAsync(() => service.ConcealAsync([file], TestContext.Current.CancellationToken));
 
@@ -47,26 +48,146 @@ public sealed class ItemConcealmentTests
     }
 
     [Fact]
-    public async Task RevealingDeletedItemClearsJournalWithoutRedrawingExplorer()
+    public async Task MissingItemRetainsIdentityAndReportsPartialRevealWithoutExplorer()
     {
-        var directory = Directory.CreateTempSubdirectory("DesktopOrganizer-conceal-");
-        var file = Path.Combine(directory.FullName, "deleted.lnk");
-        var journal = Path.Combine(directory.FullName, HiddenItemsRecovery.JournalName);
-        File.WriteAllText(journal, System.Text.Json.JsonSerializer.Serialize(new[] { file }));
-        try
+        using var root = new TestDirectory();
+        var file = Path.Combine(root.DirectoryPath, "deleted.lnk");
+        var other = Path.Combine(root.DirectoryPath, "present.lnk");
+        File.WriteAllText(file, "x");
+        File.WriteAllText(other, "y");
+        using var service = Service(root);
+        await service.ConcealAsync([file, other], TestContext.Current.CancellationToken);
+        var before = service.PositionCounters;
+        File.Delete(file);
+        var error = await Assert.ThrowsAsync<IncompleteRevealException>(() =>
+            service.RevealAsync([(file, null), (other, null)], TestContext.Current.CancellationToken));
+        Assert.Equal(2, error.Requested);
+        Assert.Equal(1, error.AttributesRestored);
+        Assert.Equal(0, error.PositionVerified);
+        Assert.False(File.GetAttributes(other).HasFlag(FileAttributes.Hidden));
+        Assert.Equal([file], service.Concealed);
+        Assert.True(service.HasPendingRecovery);
+        Assert.Equal(before, service.PositionCounters);
+        using var restarted = Service(root);
+        Assert.Equal([file], restarted.Concealed);
+    }
+
+    private static DesktopIconService Service(TestDirectory root) =>
+        new(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance, null,
+            Path.Combine(root.DirectoryPath, HiddenItemsRecovery.JournalName)) { FileSystemOnly = true };
+
+    [Fact]
+    public async Task HiddenPathReuseRestoresRenamedOriginalAndPreservesReplacement()
+    {
+        using var root = new TestDirectory();
+        var original = Path.Combine(root.DirectoryPath, "a.txt");
+        var renamed = Path.Combine(root.DirectoryPath, "b.txt");
+        File.WriteAllText(original, "original");
+        using (var service = Service(root))
+            Assert.Equal([original], await service.ConcealAsync([original], TestContext.Current.CancellationToken));
+        File.Move(original, renamed);
+        File.SetAttributes(renamed, FileAttributes.Hidden | FileAttributes.Archive);
+        File.WriteAllText(original, "replacement");
+        File.SetAttributes(original, FileAttributes.Hidden);
+        var result = HiddenItemsRecovery.RestoreAll(root.DirectoryPath, notifyShell: false);
+        Assert.Equal(1, result.Restored);
+        Assert.Empty(result.Failed);
+        Assert.True(File.GetAttributes(original).HasFlag(FileAttributes.Hidden));
+        Assert.Equal(FileAttributes.Archive, File.GetAttributes(renamed));
+        Assert.Equal(0, HiddenItemsRecovery.RestoreAll(root.DirectoryPath, notifyShell: false).Restored);
+    }
+
+    [Fact]
+    public async Task MovedOutOfRootReportsFailureAndCanBeRetried()
+    {
+        using var root = new TestDirectory();
+        var path = Path.Combine(root.DirectoryPath, "locked.txt");
+        File.WriteAllText(path, "value");
+        using var service = Service(root);
+        await service.ConcealAsync([path], TestContext.Current.CancellationToken);
+        var outside = Directory.CreateDirectory(Path.Combine(root.DirectoryPath, "moved"));
+        var moved = Path.Combine(outside.FullName, "locked.txt");
+        File.Move(path, moved);
+        await Assert.ThrowsAsync<IncompleteRevealException>(() =>
+            service.RevealAsync([(path, null)], TestContext.Current.CancellationToken));
+        Assert.True(File.GetAttributes(moved).HasFlag(FileAttributes.Hidden));
+        File.Move(moved, path);
+        await service.RevealAsync([(path, null)], TestContext.Current.CancellationToken);
+        Assert.False(service.HasPendingRecovery);
+        Assert.False(File.GetAttributes(path).HasFlag(FileAttributes.Hidden));
+    }
+
+    [Fact]
+    public async Task LogoffUsesSameJournalAndDefersLegacyEntries()
+    {
+        using var root = new TestDirectory();
+        var legacy = Path.Combine(root.DirectoryPath, "old.txt");
+        var current = Path.Combine(root.DirectoryPath, "new.txt");
+        File.WriteAllText(legacy, "old");
+        File.WriteAllText(current, "new");
+        File.SetAttributes(legacy, FileAttributes.Hidden);
+        File.WriteAllText(Path.Combine(root.DirectoryPath, HiddenItemsRecovery.JournalName),
+            System.Text.Json.JsonSerializer.Serialize(new[] { legacy }));
+        using var service = Service(root);
+        await service.ConcealAsync([current], TestContext.Current.CancellationToken);
+        var result = await service.RestoreForLogoffAsync();
+        Assert.Equal(1, result.Restored);
+        Assert.Equal([legacy], result.Failed);
+        Assert.True(File.GetAttributes(legacy).HasFlag(FileAttributes.Hidden));
+        Assert.False(File.GetAttributes(current).HasFlag(FileAttributes.Hidden));
+        Assert.True(service.HasPendingRecovery);
+        Assert.Empty(service.Concealed);
+    }
+
+    [Fact]
+    public async Task ForgedReceiptCannotAuthorizeAnotherIdentity()
+    {
+        using var root = new TestDirectory();
+        var journal = Path.Combine(root.DirectoryPath, HiddenItemsRecovery.JournalName);
+        var file = Path.Combine(root.DirectoryPath, "item.txt");
+        File.WriteAllText(file, "x");
+        using var service = Service(root);
+        await service.ConcealAsync([file], TestContext.Current.CancellationToken);
+        var entry = Assert.Single(HiddenItemsRecovery.Read(journal));
+        var forged = File.ReadAllText(journal).Replace(entry.OperationId.ToString(), Guid.NewGuid().ToString());
+        File.WriteAllText(journal, forged);
+        Assert.Throws<InvalidDataException>(() => HiddenItemsRecovery.RestoreAll(root.DirectoryPath, false));
+        Assert.Equal(forged, File.ReadAllText(journal));
+        Assert.True(File.GetAttributes(file).HasFlag(FileAttributes.Hidden));
+    }
+
+    [Fact]
+    public void PreparedIntentCannotClaimConcurrentHiddenChange()
+    {
+        using var root = new TestDirectory();
+        var file = Path.Combine(root.DirectoryPath, "item.txt");
+        File.WriteAllText(file, "x");
+        var journal = Path.Combine(root.DirectoryPath, HiddenItemsRecovery.JournalName);
+        using (var item = HiddenItemFile.Open(file, [root.DirectoryPath])!)
         {
-            using var service = new DesktopIconService(NullLogger<DesktopIconService>.Instance,
-                NullLogger<DesktopDiscovery>.Instance, null, journal) { FileSystemOnly = true };
-            Assert.Contains(file, service.Concealed);
-            var before = service.PositionCounters;
-
-            await service.RevealAsync([(file, null)], TestContext.Current.CancellationToken);
-
-            Assert.Empty(service.Concealed);
-            Assert.Equal("[]", File.ReadAllText(journal));
-            Assert.Equal(before, service.PositionCounters);
+            HiddenItemsRecovery.Save(journal, [], [new(file, Guid.NewGuid(), item.Identity, item.Attributes)]);
+            File.SetAttributes(file, FileAttributes.Hidden);
+            Assert.False(item.SetHidden(true));
         }
-        finally { directory.Delete(true); }
+        var result = HiddenItemsRecovery.RestoreAll(root.DirectoryPath, false);
+        Assert.Equal([file], result.Failed);
+        Assert.True(File.GetAttributes(file).HasFlag(FileAttributes.Hidden));
+        Assert.Equal(1, HiddenItemsRecovery.RestoreAll(root.DirectoryPath, false, p => p == file).Restored);
+    }
+
+    [Fact]
+    public void LegacyOutsideRootIsNeverOfferedForConfirmation()
+    {
+        using var root = new TestDirectory();
+        using var other = new TestDirectory();
+        var file = Path.Combine(other.DirectoryPath, "other.txt");
+        File.WriteAllText(file, "x");
+        File.SetAttributes(file, FileAttributes.Hidden);
+        File.WriteAllText(Path.Combine(root.DirectoryPath, HiddenItemsRecovery.JournalName),
+            System.Text.Json.JsonSerializer.Serialize(new[] { file }));
+        var result = HiddenItemsRecovery.RestoreAll(root.DirectoryPath, false, _ => throw new InvalidOperationException());
+        Assert.Equal([file], result.Failed);
+        Assert.True(File.GetAttributes(file).HasFlag(FileAttributes.Hidden));
     }
 
     [Fact]
@@ -104,7 +225,7 @@ public sealed class ItemConcealmentTests
 public sealed class HiddenItemsRecoveryTests
 {
     [Fact]
-    public void RestoreAllUnhidesJournaledItemsAndKeepsOnlyFailures()
+    public void LegacyRequiresConfirmationAndMissingRemainsJournaled()
     {
         var directory = Directory.CreateTempSubdirectory("DesktopOrganizer-recovery-").FullName;
         var file = Path.Combine(directory, "item.lnk");
@@ -114,12 +235,16 @@ public sealed class HiddenItemsRecoveryTests
         File.WriteAllText(journal, System.Text.Json.JsonSerializer.Serialize(new[] { file, Path.Combine(directory, "gone.lnk") }));
         try
         {
-            var result = HiddenItemsRecovery.RestoreAll(directory, notifyShell: false);
+            var quiet = HiddenItemsRecovery.RestoreAll(directory, notifyShell: false);
+            Assert.Equal(0, quiet.Restored);
+            Assert.Equal(2, quiet.Failed.Count);
+            Assert.True(File.GetAttributes(file).HasFlag(FileAttributes.Hidden));
+            var result = HiddenItemsRecovery.RestoreAll(directory, notifyShell: false, p => p == file);
             Assert.Equal(1, result.Restored);
             Assert.Equal(1, result.Missing);
-            Assert.Empty(result.Failed);
-            Assert.True((File.GetAttributes(file) & FileAttributes.Hidden) == 0);
-            Assert.Equal("[]", File.ReadAllText(journal));
+            Assert.Equal([Path.Combine(directory, "gone.lnk")], result.Failed);
+            Assert.False(File.GetAttributes(file).HasFlag(FileAttributes.Hidden));
+            Assert.Equal(result.Failed[0], Assert.Single(HiddenItemsRecovery.Read(journal)).Path);
         }
         finally { File.SetAttributes(file, FileAttributes.Normal); Directory.Delete(directory, true); }
     }

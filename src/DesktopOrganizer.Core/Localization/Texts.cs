@@ -32,6 +32,10 @@ public static class Texts
 
     private static readonly Dictionary<string, string> Table = new(StringComparer.Ordinal)
     {
+        ["Нет подтверждения, что этот объект скрыл DesktopOrganizer. Сделать его видимым?\n{0}"] = "DesktopOrganizer cannot verify who hid this item. Make it visible?\n{0}",
+        ["Не удалось проверить или записать журнал скрытых значков."] = "Unable to verify or save the hidden item journal.",
+        ["Не все значки удалось вернуть. Журналы сохранены. После выхода запустите DesktopOrganizer.App.exe --RestoreHidden=true для проверки скрытых файлов и откройте приложение для повтора размещения."] = "Some icons could not be restored. Recovery records were kept. After exit, run DesktopOrganizer.App.exe --RestoreHidden=true to review hidden files and reopen the app to retry placement.",
+        ["Часть значков не удалось вернуть. Проверьте доступ к файлам и повторите восстановление."] = "Some icons could not be restored. Check file access and retry recovery.",
         // Main window
         ["Свернуть окно"] = "Minimize window",
         ["Развернуть окно"] = "Maximize window",

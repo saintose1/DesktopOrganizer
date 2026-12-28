@@ -6,6 +6,14 @@ namespace DesktopOrganizer.Tests;
 
 public sealed class ConcealmentPolicyTests
 {
+    [Theory]
+    [InlineData(0x00040000)]
+    [InlineData(0x00080000)]
+    [InlineData(0x00100000)]
+    [InlineData(0x00400000)]
+    public void ProviderFlagsPreventHiddenEvenWithoutKnownCloudRoot(int flag) =>
+        Assert.True(DesktopOrganizer.Infrastructure.Interop.DesktopIconService.IsCloudSyncedPath(@"C:\Desktop\item", (FileAttributes)flag, []));
+
     [Fact]
     public void AlwaysHiddenPreferenceRoundTripsAndDefaultsToAllowingRepeatToggle()
     {

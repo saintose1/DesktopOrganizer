@@ -11,9 +11,9 @@ The interface is available in English and Russian (Settings → Language).
 
 - **Install:** download `DesktopOrganizer-<version>-setup.exe` (per-user, no admin rights) or the portable
   zip from [Releases](https://github.com/saintose1/DesktopOrganizer/releases). No .NET runtime required.
-- **Uninstall / recovery:** icons of collapsed groups carry the Windows *Hidden* attribute while the app
-  runs. *Exit* from the tray menu and the uninstaller restore them; after a crash run
-  `DesktopOrganizer.App.exe --RestoreHidden=true`. The list is kept in `%LOCALAPPDATA%\DesktopOrganizer\hidden-icons.json`.
+- **Recovery** — when the native hook is unavailable, the fallback may hide eligible local items.
+  Exit via the tray first. After a crash run `DesktopOrganizer.App.exe --RestoreHidden=true`.
+  Unverified legacy entries require individual consent. Quiet recovery preserves unresolved records and exits with code 1.
 - **Build:** `dotnet build DesktopOrganizer.sln` and `dotnet test` (.NET 10 SDK);
   `scripts/publish.ps1` makes the portable zip and, with Inno Setup 6, the installer.
 
@@ -55,11 +55,10 @@ Windows-приложение для организации настоящих з
 - Привязка Fence при перетаскивании: к краям экрана и к соседним Fence (Alt — без привязки).
 - Авто-сортировка: в «Оформление группы → Авто-сортировка» задаются маски имён
   (`*.png; *.lnk; Steam*`); новые файлы на рабочем столе сами попадают в первую подходящую Fence.
-- Значки свёрнутых Fence скрываются атрибутом Hidden, если Windows
-  разрешает менять атрибут и файл не синхронизируется с OneDrive. Значки без этого доступа
-  и облачные файлы возвращаются за экран после drop.
-  Аварийное восстановление без запуска программы: `DesktopOrganizer.App.exe --RestoreHidden=true`.
-  При завершении сеанса Windows (`OnSessionEnding`) скрытые и припаркованные значки также восстанавливаются.
+- В резервном режиме локальные объекты могут получать атрибут Hidden. Облачные и неподтверждённые объекты остаются припаркованными.
+  Закройте приложение через трей. Для аварийного возврата выполните `DesktopOrganizer.App.exe --RestoreHidden=true` с тем же каталогом данных.
+  Для старого списка путей и незавершённых операций потребуется подтверждение каждого скрытого объекта. При `--Quiet=true` эти записи сохраняются, при неполном возврате код выхода 1.
+  Журнал `hidden-icons.json` версии 2 привязан к пользователю Windows и идентификаторам файлов. После переноса объекта за пределы исходной папки верните его туда перед повтором.
 - «Группы → Исправить общие ярлыки» переносит назначенные общие `.lnk` после подтверждения.
   Привязки сохраняются, оригиналы остаются в `shared-shortcut-backups` внутри папки данных.
   Перенос выполняется при наличии прав на исходный ярлык и свободного имени на личном рабочем столе.
@@ -109,8 +108,7 @@ Wallpaper Engine удалён layered/color-key режим Explorer ListView; и
 [Native wallpaper composition](docs/FIX-WALLPAPER-NATIVE-COMPOSITION.md).
 Возврат вытолкнутых Explorer значков в parking сделан устойчивым (без «застывания»),
 реакция на drop ускорена; idle-опрос Explorer снижен с 250 ms до 2 s:
-[Post-drop flash](docs/FIX-DROP-FLASH-REDRAW-HOLD.md). Значки свёрнутых Fence дополнительно
-скрываются атрибутом Hidden (журнал `hidden-icons.json`, «Выход» возвращает их). Физическая проверка ожидается.
+[Post-drop flash](docs/FIX-DROP-FLASH-REDRAW-HOLD.md). Возврат скрытых объектов и позиций при завершении сеанса требует проверки на стенде.
 
 Журнал возврата `parked-icons.json` версии 2 сохраняет план до перемещения. Приложение читает старый массив координат. При неполном возврате записи остаются для следующего запуска. Перед откатом на старую версию завершите приложение через трей и сохраните резервную копию профиля.
 

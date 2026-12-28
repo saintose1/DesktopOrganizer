@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using DesktopOrganizer.Core.Desktop;
@@ -5,148 +6,166 @@ using Microsoft.Extensions.Logging;
 
 namespace DesktopOrganizer.Infrastructure.Interop;
 
-/// <summary>
-/// Hidden-attribute layer for items of collapsed groups. Only items this application hid are ever un-hidden;
-/// the journal is written before an attribute changes, so a crash cannot strand a user file as hidden.
-/// </summary>
 public sealed partial class DesktopIconService
 {
     private readonly string? _concealmentPath;
-    private readonly HashSet<string> _concealed = new(FenceIconLayout.IdentityComparer);
-    private readonly HashSet<string> _concealmentDenied = new(FenceIconLayout.IdentityComparer);
-    private readonly Lock _concealmentLock = new();
+    private volatile HiddenEntry[] _hidden = [];
+    private bool _hiddenReadFailed;
+    internal string? FixtureRoot { get; init; }
+    private string[] Roots => FileSystemOnly ? [FixtureRoot ?? Path.GetDirectoryName(_concealmentPath!)!] : HiddenItemsRecovery.DesktopRoots();
 
-    public IReadOnlyCollection<string> Concealed { get { lock (_concealmentLock) return _concealed.ToArray(); } }
+    public IReadOnlyCollection<string> Concealed => _hidden.Where(e => e.Applied).Select(e => e.Path).ToArray();
+    public bool HasPendingRecovery => _hiddenReadFailed || _hidden.Length != 0;
+
+    private void LoadConcealment()
+    {
+        if (_concealmentPath is null) return;
+        try { _hidden = HiddenItemsRecovery.Read(_concealmentPath); }
+        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            _hiddenReadFailed = true;
+            _logger.LogError("Cannot read hidden-items journal. Changes blocked");
+        }
+    }
+
+    private void SaveConcealment(HiddenEntry[] entries)
+    {
+        HiddenItemsRecovery.Save(_concealmentPath!, _hidden, entries);
+        _hidden = entries;
+    }
 
     public Task<IReadOnlyList<string>> ConcealAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
         _worker.Run<IReadOnlyList<string>>(() =>
         {
             if (_concealmentPath is null || (!FileSystemOnly && ShowsHiddenItems())) return [];
-            var distinct = ids.Distinct(FenceIconLayout.IdentityComparer)
-                .Where(id => { lock (_concealmentLock) return !_concealed.Contains(id); })
-                .Where(id => !_concealmentDenied.Contains(id)).ToArray();
-            var candidates = distinct.Where(CanConceal).ToArray();
-            if (!_cloudSkippedLogged && distinct.Length != candidates.Length &&
-                distinct.Any(id => !candidates.Contains(id, FenceIconLayout.IdentityComparer) &&
-                    Path.IsPathFullyQualified(id) && IsCloudSyncedPath(id, FileAttributes.Normal, CloudRoots)))
+            if (_hiddenReadFailed) throw new InvalidDataException("Hidden journal is read-only.");
+            var roots = Roots;
+            var pending = new List<HiddenEntry>();
+            foreach (var path in ids.Except(_hidden.Select(e => e.Path), FenceIconLayout.IdentityComparer))
             {
-                _cloudSkippedLogged = true;
-                _logger.LogInformation("Skipped Hidden attribute for cloud-synced (OneDrive) desktop items; they remain parked");
+                cancellationToken.ThrowIfCancellationRequested();
+                using var file = HiddenItemFile.Open(path, roots);
+                if (file is { Hidden: false }) pending.Add(new(path, Guid.NewGuid(), file.Identity, file.Attributes));
             }
-            if (candidates.Length == 0) return [];
-            SaveConcealment(candidates); // journal first, even if the process stops mid-batch
-            var hidden = new List<string>(candidates.Length);
-            var denied = 0;
-            foreach (var id in candidates)
+            if (pending.Count == 0) return [];
+            var previous = _hidden;
+            SaveConcealment([.. previous, .. pending]);
+            var applied = new List<HiddenEntry>();
+            foreach (var entry in pending)
             {
                 if (cancellationToken.IsCancellationRequested) break;
-                try
-                {
-                    var attributes = File.GetAttributes(id);
-                    if ((attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
-                    File.SetAttributes(id, attributes | FileAttributes.Hidden);
-                    lock (_concealmentLock) _concealed.Add(id);
-                    hidden.Add(id);
-                }
-                catch (UnauthorizedAccessException) { if (_concealmentDenied.Add(id)) denied++; }
-                catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException)
-                { /* Unwritable items stay parked. */ }
+                using var file = HiddenItemFile.Open(entry.Path, roots, entry.Identity);
+                if (file?.SetHidden(true) == true) applied.Add(entry.Confirm());
             }
-            // Until Explorer drops them, a native drop can still reflow these items. One SHCNE_UPDATEDIR per folder
-            // removes a whole group in about 0.55 s (15 items), versus ~1.1-1.5 s for per-item SHCNE_DELETE.
-            foreach (var folder in hidden.Select(Path.GetDirectoryName).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
-                if (!FileSystemOnly) NotifyItem(0x1000, folder);
-            if (hidden.Count != candidates.Length) SaveConcealment();
+            SaveConcealment([.. previous, .. applied]);
+            var hidden = applied.Select(e => e.Path).ToArray();
+            if (!FileSystemOnly)
+                foreach (var folder in hidden.Select(Path.GetDirectoryName).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+                    NotifyItem(0x1000, folder);
             cancellationToken.ThrowIfCancellationRequested();
-            if (denied != 0) _logger.LogInformation("Windows denied changes to {Count} collapsed items; they remain parked", denied);
-            if (hidden.Count != 0) _logger.LogInformation("Concealed {Count} collapsed-group items with the Hidden attribute", hidden.Count);
             return hidden;
         }, cancellationToken);
 
-    // Never cancelled: an item this application hid must always be returned.
+    // Restoration is not cancellable. Never drop an unresolved identity, including on rename or deletion.
     public Task RevealAsync(IReadOnlyList<(string Id, DesktopPoint? Position)> items, CancellationToken cancellationToken = default) =>
         _worker.Run(() =>
         {
-            var mine = items.Where(i => { lock (_concealmentLock) return _concealed.Contains(i.Id); })
-                .DistinctBy(i => i.Id, FenceIconLayout.IdentityComparer).ToArray();
+            var positions = items.DistinctBy(i => i.Id, FenceIconLayout.IdentityComparer)
+                .ToDictionary(i => i.Id, i => i.Position, FenceIconLayout.IdentityComparer);
+            var mine = _hidden.Where(e => e.Applied && positions.ContainsKey(e.Path)).ToArray();
             if (mine.Length == 0) return true;
-            var ready = new List<(string Id, DesktopPoint? Position)>(mine.Length);
-            var journalChanged = false;
-            foreach (var item in mine)
+            var roots = Roots;
+            var ready = new List<(string Id, DesktopPoint? Position)>();
+            var restored = new HashSet<HiddenEntry>();
+            foreach (var entry in mine)
             {
                 try
                 {
-                    var attributes = File.GetAttributes(item.Id);
-                    if ((attributes & FileAttributes.Hidden) != 0) File.SetAttributes(item.Id, attributes & ~FileAttributes.Hidden);
-                    ready.Add(item);
+                    if (HiddenItemsRecovery.Restore(entry, roots) is not { } path) continue;
+                    ready.Add((path, positions[entry.Path]));
+                    restored.Add(entry);
                 }
-                catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-                { _logger.LogWarning(error, "Could not clear the Hidden attribute of a collapsed-group item; it stays journaled"); continue; }
-                lock (_concealmentLock) journalChanged |= _concealed.Remove(item.Id);
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                { /* Retain the identity for retry. */ }
             }
-            if (journalChanged) SaveConcealment();
-            // Waiting for deleted or still-hidden files would hold Explorer redraw until the timeout.
-            if (FileSystemOnly || ready.Count == 0) return true;
-            try
+            if (ready.Count != 0) SaveConcealment(_hidden.Except(restored).ToArray());
+            var verified = 0;
+            if (!FileSystemOnly && ready.Count != 0)
             {
-                if (_session is null || !_discovery.Validate(_session.Handles)) _ = GetSession();
-                var shown = _session!.Reveal(ready, CancellationToken.None);
-                if (shown.Count != ready.Count) _logger.LogWarning("Explorer showed {Shown} of {Count} revealed items within the timeout", shown.Count, ready.Count);
+                try
+                {
+                    if (_session is null || !_discovery.Validate(_session.Handles)) _ = GetSession();
+                    _session!.Reveal(ready, CancellationToken.None);
+                    var check = _session.Read(CancellationToken.None);
+                    if (check.Connected && check.Error is null)
+                    {
+                        var present = check.Icons.ToDictionary(i => i.StableId, FenceIconLayout.IdentityComparer);
+                        verified = ready.Count(item => present.TryGetValue(item.Id, out var icon) &&
+                            (item.Position is not { } p || (Math.Abs(p.X - icon.Position.X) <= 1 && Math.Abs(p.Y - icon.Position.Y) <= 1)));
+                    }
+                }
+                catch (Exception)
+                {
+                    foreach (var item in ready) NotifyItem(0x2, item.Id);
+                }
             }
-            catch (Exception error)
-            {
-                // Attributes are already cleared; Explorer's own watcher shows the items shortly.
-                foreach (var item in ready) NotifyItem(0x2, item.Id);
-                _logger.LogWarning(error, "Revealed items without placement; Explorer will show them on its own");
-            }
+            if (ready.Count != mine.Length || (!FileSystemOnly && verified != mine.Length))
+                throw new IncompleteRevealException(mine.Length, ready.Count, verified);
             return true;
         });
 
-    private static readonly string[] CloudRoots = GetCloudRoots();
-    private const FileAttributes CloudAttributes = (FileAttributes)0x00580000 | FileAttributes.Offline; // PINNED | UNPINNED | RECALL_ON_DATA_ACCESS | Offline
-    private bool _cloudSkippedLogged;
-
-    private static bool CanConceal(string id)
+    public Task<HiddenItemsRecoveryResult> RestoreForLogoffAsync() => _worker.Run(() =>
     {
-        if (string.IsNullOrWhiteSpace(id) || !Path.IsPathFullyQualified(id)) return false; // virtual items stay parked only
-        try
-        {
-            var attributes = File.GetAttributes(id);
-            if ((attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) return false;
-            return !IsCloudSyncedPath(id, attributes, CloudRoots);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        { return false; }
-    }
+        if (_concealmentPath is null) return new HiddenItemsRecoveryResult(0, 0, []);
+        var result = HiddenItemsRecovery.RestoreAll(Path.GetDirectoryName(_concealmentPath)!, !FileSystemOnly);
+        LoadConcealment();
+        return result;
+    });
+
+    private const FileAttributes CloudAttributes = (FileAttributes)0x005C0000 | FileAttributes.Offline;
     internal static bool IsCloudSyncedPath(string path, FileAttributes attributes, IReadOnlyList<string> cloudRoots)
     {
         if ((attributes & CloudAttributes) != 0) return true;
-        if (cloudRoots.Count == 0 || string.IsNullOrWhiteSpace(path)) return false;
+        if (string.IsNullOrWhiteSpace(path)) return true;
+        if (cloudRoots.Count == 0) return false;
         string normalized;
         try { normalized = Path.GetFullPath(path); }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { return true; }
         foreach (var root in cloudRoots)
         {
-            if (normalized.Equals(root, StringComparison.OrdinalIgnoreCase)) return true;
+            if (normalized.Equals(root, StringComparison.OrdinalIgnoreCase) ||
+                (Path.EndsInDirectorySeparator(root) && normalized.StartsWith(root, StringComparison.OrdinalIgnoreCase))) return true;
             if (normalized.Length > root.Length && normalized.StartsWith(root, StringComparison.OrdinalIgnoreCase) &&
                 (normalized[root.Length] == Path.DirectorySeparatorChar || normalized[root.Length] == Path.AltDirectorySeparatorChar))
                 return true;
         }
         return false;
     }
-    private static string[] GetCloudRoots()
+
+    internal static string[]? GetCloudRoots()
     {
         var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var variable in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
+        try
         {
-            var value = Environment.GetEnvironmentVariable(variable);
-            if (string.IsNullOrWhiteSpace(value)) continue;
-            try { roots.Add(Path.GetFullPath(value).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)); }
-            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { }
+            foreach (var variable in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
+                Add(Environment.GetEnvironmentVariable(variable));
+            using var manager = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager");
+            foreach (var provider in manager?.GetSubKeyNames() ?? [])
+            {
+                using var users = manager!.OpenSubKey(provider + @"\UserSyncRoots");
+                foreach (var user in users?.GetValueNames() ?? []) Add(users!.GetValue(user) as string);
+            }
+            return roots.ToArray();
         }
-        return roots.ToArray();
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        { return null; }
+
+        void Add(string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) roots.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(value)));
+        }
     }
+
     private static bool ShowsHiddenItems()
     {
         var state = new ShellState();
@@ -156,39 +175,6 @@ public sealed partial class DesktopIconService
     // PATHW | FLUSHNOWAIT: a synchronous FLUSH costs ~40 ms per item in Explorer and stalls the expand;
     // callers confirm the result by reading the view instead.
     private static void NotifyItem(int change, string path) => SHChangeNotify(change, 0x2005, path, null);
-
-    private bool _hiddenReadFailed;
-    private void LoadConcealment()
-    {
-        if (_concealmentPath is null) return;
-        try
-        {
-            var ids = HiddenItemsRecovery.Read(_concealmentPath);
-            lock (_concealmentLock) foreach (var id in ids) _concealed.Add(id);
-        }
-        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            _hiddenReadFailed = true;
-            _logger.LogError(error, "Cannot read hidden-items journal; changes blocked");
-        }
-    }
-    private void SaveConcealment(string[]? pending = null)
-    {
-        if (_concealmentPath is null) return;
-        if (_hiddenReadFailed) throw new InvalidDataException("Hidden journal is read-only.");
-        _ = HiddenItemsRecovery.Read(_concealmentPath);
-        string[] ids;
-        lock (_concealmentLock) ids = _concealed.Concat(pending ?? []).ToArray();
-        var temporary = _concealmentPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(_concealmentPath)!);
-            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            { JsonSerializer.Serialize(file, ids); file.Flush(flushToDisk: true); }
-            File.Move(temporary, _concealmentPath, overwrite: true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
-    }
 
     [StructLayout(LayoutKind.Sequential)] private struct ShellState { public uint Flags; public uint Rest0, Rest1, Rest2, Rest3, Rest4, Rest5, Rest6, Rest7; }
     [DllImport("shell32.dll")] private static extern void SHGetSetSettings(ref ShellState state, uint mask, [MarshalAs(UnmanagedType.Bool)] bool set);

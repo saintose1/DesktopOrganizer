@@ -32,9 +32,15 @@ public sealed class TrayApplicationService : IDisposable
             if (!_viewModel.FlushAppearanceChanges())
                 throw new InvalidOperationException(Texts.T("Не удалось сохранить оформление группы. Повторите выход после устранения ошибки записи."));
             if (_window is not null) _window.IsEnabled = false;
-            try { await desktop.PrepareExitAsync(); }
+            try
+            {
+                await desktop.PrepareExitAsync();
+                if (desktop.RecoveryPending)
+                    MessageBox.Show(Texts.T("Не все значки удалось вернуть. Журналы сохранены. После выхода запустите DesktopOrganizer.App.exe --RestoreHidden=true для проверки скрытых файлов и откройте приложение для повтора размещения."),
+                        "DesktopOrganizer", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
             finally { if (_window is not null) _window.IsEnabled = true; }
-        }, () => Application.Current.Shutdown(), error =>
+        }, () => Application.Current.Shutdown(desktop.RecoveryPending ? 1 : 0), error =>
         {
             logger.LogError(error, "Graceful tray exit failed; application remains running");
             if (_window is { IsVisible: true } owner)

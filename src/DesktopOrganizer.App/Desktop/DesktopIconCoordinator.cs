@@ -654,6 +654,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         return true;
     }
     private void SetStatus(string status) { if (status == Status) return; Status = status; StatusChanged?.Invoke(this, EventArgs.Empty); }
+    private bool _exitRevealIncomplete;
+    public bool RecoveryPending => _exitRevealIncomplete || _concealment?.HasPendingRecovery == true || _recovery.Count != 0;
+
     public async Task PrepareExitAsync()
     {
         var started = Stopwatch.GetTimestamp();
@@ -666,6 +669,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         _state = CoordinatorState.Stopping; _timer.Stop(); _releaseTimer.Stop();
         try
         {
+            _exitRevealIncomplete = false;
             LoadRecovery();
             var returns = _recovery.Concat(IconPlacement.ReturnPositions(_fences))
                 .GroupBy(t => t.StableId, FenceIconLayout.IdentityComparer).Select(g => g.Last()).ToArray();
@@ -674,9 +678,17 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             {
                 // Every item this application hid is shown again before exit, directly at its return position.
                 var positions = returns.ToDictionary(t => t.StableId, t => t.Position, FenceIconLayout.IdentityComparer);
-                await _concealment.RevealAsync(_concealment.Concealed
-                    .Select(id => (id, positions.TryGetValue(id, out var p) ? (DesktopPoint?)p : null)).ToArray());
-                _logger.LogInformation("Exit returned all hidden collapsed-group items");
+                try
+                {
+                    await _concealment.RevealAsync(_concealment.Concealed
+                        .Select(id => (id, positions.TryGetValue(id, out var p) ? (DesktopPoint?)p : null)).ToArray());
+                }
+                catch (IncompleteRevealException e)
+                {
+                    _exitRevealIncomplete = true;
+                    _logger.LogWarning("Exit reveal incomplete. Requested={Requested}, restored={Restored}, verified={Verified}",
+                        e.Requested, e.AttributesRestored, e.PositionVerified);
+                }
             }
             if (returns.Length == 0) return;
             var snapshot = await _icons.ReadAsync();
