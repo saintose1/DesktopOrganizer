@@ -55,7 +55,12 @@ public sealed partial class DesktopIconCoordinator
         _state = CoordinatorState.ApplyingLayout;
         try
         {
-            ApplySnapshot(await _transaction.PositionVerifiedAsync(stranded, _shutdown.Token, drop: true));
+            var returns = IconPlacement.ReturnPositions(_fences);
+            PrepareRecovery(returns, snapshot);
+            var verified = await _transaction.PositionVerifiedAsync(stranded, _shutdown.Token, drop: true);
+            MarkApplied();
+            CompleteRecovery(returns, verified);
+            ApplySnapshot(verified);
             _logger.LogInformation("Re-parked {Count} collapsed-group items Explorer had placed on the desktop", stranded.Count);
         }
         finally { if (_state == CoordinatorState.ApplyingLayout) _state = CoordinatorState.Observing; }
@@ -110,17 +115,21 @@ public sealed partial class DesktopIconCoordinator
                     if (_revision == revision && SameState(source, changed) && SameState(_fences, changed))
                     {
                         Metrics = verified.Metrics; _host.IconMetrics = Metrics;
-                        recovery = IconPlacement.ReturnPositions(changed); // unchanged journal content
                         return true;
                     }
                     if (Busy() || _explorerGesture.Sequence != sequence || _revision != revision) return false;
                     Metrics = verified.Metrics; _host.IconMetrics = Metrics;
-                    recovery = IconPlacement.ReturnPositions(changed); PrepareRecovery(recovery);
                     _host.Trace.Mark("Persistence.begin");
                     var accepted = SameState(_fences, changed) || _commit(changed);
                     _host.Trace.Mark("Persistence.end"); return accepted;
-                }, _shutdown.Token, parked.Contains, positionScope);
-            ApplySnapshot(positioned); CompleteRecovery(recovery);
+                }, _shutdown.Token, parked.Contains, positionScope, basis =>
+                {
+                    if (_revision != revision || _explorerGesture.Sequence != sequence || IsStopping)
+                        throw new InvalidOperationException("Drop changed before recovery was armed.");
+                    recovery = IconPlacement.ReturnPositions(changed);
+                    PrepareRecovery(recovery, basis);
+                }, MarkApplied, verified => CompleteRecovery(recovery, verified, released: drop.DraggedIds));
+            ApplySnapshot(positioned);
             var counters = (_icons as IDesktopPositionDiagnostics)?.PositionCounters ?? default;
             var target = scales is null ? null : FenceIconLayout.DropTarget(changed, drop.Point, f => scales[f.Id]);
             _logger.LogInformation("Desktop drop reconciled: SelectedCount={Selected}; DraggedItemIdHash={Item}; TargetFence={Fence}; AssignedAfterDrop={Assigned}; MovedTargets={Targets}; RestoredParking={Parked}; BulkCalls={Batches}; ShellRedrawCompletions={Redraw}; ExtraRepaints={Paints}",

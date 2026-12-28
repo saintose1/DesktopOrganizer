@@ -157,25 +157,26 @@ public sealed partial class DesktopIconService
     // callers confirm the result by reading the view instead.
     private static void NotifyItem(int change, string path) => SHChangeNotify(change, 0x2005, path, null);
 
+    private bool _hiddenReadFailed;
     private void LoadConcealment()
     {
-        if (_concealmentPath is null || !File.Exists(_concealmentPath)) return;
+        if (_concealmentPath is null) return;
         try
         {
-            var ids = JsonSerializer.Deserialize<string[]>(File.ReadAllText(_concealmentPath)) ?? [];
-            lock (_concealmentLock) foreach (var id in ids.Where(Path.IsPathFullyQualified)) _concealed.Add(id);
+            var ids = HiddenItemsRecovery.Read(_concealmentPath);
+            lock (_concealmentLock) foreach (var id in ids) _concealed.Add(id);
         }
-        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            // Keep the unreadable journal for manual recovery; never overwrite it.
-            var copy = _concealmentPath + ".corrupt-" + DateTime.Now.ToString("yyyyMMddHHmmss");
-            try { File.Copy(_concealmentPath, copy); } catch (IOException) { }
-            _logger.LogError(error, "Cannot read the hidden-items journal; a copy was kept at {Path}", copy);
+            _hiddenReadFailed = true;
+            _logger.LogError(error, "Cannot read hidden-items journal; changes blocked");
         }
     }
     private void SaveConcealment(string[]? pending = null)
     {
         if (_concealmentPath is null) return;
+        if (_hiddenReadFailed) throw new InvalidDataException("Hidden journal is read-only.");
+        _ = HiddenItemsRecovery.Read(_concealmentPath);
         string[] ids;
         lock (_concealmentLock) ids = _concealed.Concat(pending ?? []).ToArray();
         var temporary = _concealmentPath + "." + Guid.NewGuid().ToString("N") + ".tmp";

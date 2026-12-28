@@ -121,6 +121,40 @@ public sealed class IconLayoutTransactionTests
         Assert.Equal("disk full", failure.InnerExceptions[0].Message);
         Assert.Equal("transport failed", failure.InnerExceptions[1].Message);
     }
+    [Fact]
+    public async Task JournalPrecedesParkingAndNeverRunsInsideRedrawLease()
+    {
+        var native = new PlannedTransport();
+        void Record(string phase) { Assert.False(native.Frozen); native.Operations.Add(phase); }
+        await new IconLayoutTransaction(native).ApplyPlannedAsync(_ => [new("A", new(-8192, -8192))],
+            _ => { Record("save"); return Task.FromResult(true); }, TestContext.Current.CancellationToken,
+            prepare: _ => Record("prepare"), applied: () => Record("applied"), finalize: _ => Record("committed"));
+        Assert.Equal(["read", "prepare", "read", "freeze", "position", "redraw", "read", "applied", "save", "committed"], native.Operations);
+    }
+
+    [Fact]
+    public async Task FailedPreparationNeverPositionsEvenForRollback()
+    {
+        var native = new PlannedTransport();
+        await Assert.ThrowsAsync<IOException>(() => new IconLayoutTransaction(native).ApplyPlannedAsync(
+            _ => [new("A", new(-8192, -8192))], _ => Task.FromResult(true), TestContext.Current.CancellationToken,
+            prepare: _ => throw new IOException("locked")));
+        Assert.Equal(0, native.PositionCalls);
+    }
+
+    [Fact]
+    public async Task FailedFinalizationAfterDurableCommitCannotRollBackShell()
+    {
+        var native = new PlannedTransport();
+        var committed = false;
+        await Assert.ThrowsAsync<IOException>(() => new IconLayoutTransaction(native).ApplyPlannedAsync(
+            _ => [new("A", new(90, 40))], _ => Task.FromResult(committed = true), TestContext.Current.CancellationToken,
+            prepare: _ => { }, finalize: _ => throw new IOException("journal locked")));
+        Assert.True(committed);
+        Assert.Equal(1, native.PositionCalls);
+        Assert.Equal(new DesktopPoint(90, 40), native.Position);
+    }
+
     private class RecordingTransport : IDesktopIconService, IDesktopDropPositioner
     {
         public List<string> Operations { get; } = [];

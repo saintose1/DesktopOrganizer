@@ -15,13 +15,27 @@ public static class HiddenItemsRecovery
 {
     public const string JournalName = "hidden-icons.json";
 
+    internal static string[] Read(string journal)
+    {
+        try
+        {
+            var ids = JsonSerializer.Deserialize<string[]>(File.ReadAllText(journal));
+            if (ids is null || ids.Length > 100000 || ids.Any(id => string.IsNullOrWhiteSpace(id) ||
+                id.Length > 32768 || !Path.IsPathFullyQualified(id)) ||
+                ids.Distinct(StringComparer.OrdinalIgnoreCase).Count() != ids.Length)
+                throw new InvalidDataException("Invalid hidden item journal.");
+            return ids;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return []; }
+    }
+
     public static HiddenItemsRecoveryResult RestoreAll(string storageDirectory) => RestoreAll(storageDirectory, notifyShell: true);
 
     internal static HiddenItemsRecoveryResult RestoreAll(string storageDirectory, bool notifyShell)
     {
         var journal = Path.Combine(Path.GetFullPath(storageDirectory), JournalName);
-        if (!File.Exists(journal)) return new(0, 0, []);
-        var ids = JsonSerializer.Deserialize<string[]>(File.ReadAllText(journal)) ?? [];
+        var ids = Read(journal);
+        if (ids.Length == 0) return new(0, 0, []);
         int restored = 0, missing = 0;
         var failed = new List<string>();
         var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

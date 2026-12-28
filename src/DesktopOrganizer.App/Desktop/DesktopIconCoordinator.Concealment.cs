@@ -90,6 +90,8 @@ public sealed partial class DesktopIconCoordinator
         var parkedGroups = _fences.Select(f => f.Id == target.Id && !f.IsCollapsed ? f.ToggleCollapsed() : f).ToArray();
         var parking = IconPlacement.Targets(parkedGroups, _monitors, Metrics).Where(t => ids.Contains(t.StableId))
             .Select(t => (t.StableId, (DesktopPoint?)t.Position)).ToArray();
+        if (parking.Any(i => !_recovery.Any(r => FenceIconLayout.IdentityComparer.Equals(r.StableId, i.StableId))))
+            throw new InvalidOperationException("Recovery must be armed before revealing into parking.");
         _host.Trace.Mark("Reveal.group", parking.Length);
         await _concealment.RevealAsync(parking);
     }

@@ -96,16 +96,29 @@ public static class IconPlacement
         return displaced is null ? [] : displaced.ToArray();
     }
 
+    public static bool Visible(DesktopIcon icon, IReadOnlyList<DesktopArea> monitors) =>
+        monitors.Any(m => icon.Bounds.X < m.X + m.Width && icon.Bounds.X + icon.Bounds.Width > m.X &&
+            icon.Bounds.Y < m.Y + m.Height && icon.Bounds.Y + icon.Bounds.Height > m.Y);
+
+    public static IReadOnlyList<DesktopIconTarget> Unresolved(IReadOnlyList<DesktopIconTarget> pending,
+        DesktopIconSnapshot verified, IReadOnlyList<DesktopArea> monitors, IReadOnlySet<string>? stillHidden = null)
+    {
+        if (!verified.Connected || !verified.CanPosition || verified.Error is not null) return pending;
+        var present = FenceIconLayout.Match(verified.Icons);
+        return pending.Where(t => stillHidden?.Contains(t.StableId) == true ||
+            !present.TryGetValue(t.StableId, out var icon) || !Visible(icon, monitors) ||
+            Math.Abs(t.Position.X - icon.Position.X) + Math.Abs(t.Position.Y - icon.Position.Y) > 2).ToArray();
+    }
+
     public static bool AtTargets(DesktopIconSnapshot snapshot, IReadOnlyList<DesktopIconTarget> targets)
     {
         if (!snapshot.Connected || !snapshot.CanPosition || snapshot.Error is not null) return false;
         if (targets.Count == 0) return true;
-        var present = new Dictionary<string, DesktopPoint>(snapshot.Icons.Count, FenceIconLayout.IdentityComparer);
-        foreach (var icon in snapshot.Icons) present[icon.StableId] = icon.Position;
+        var present = FenceIconLayout.Match(snapshot.Icons);
         foreach (var target in targets)
         {
-            if (!present.TryGetValue(target.StableId, out var pos) ||
-                Math.Abs(pos.X - target.Position.X) + Math.Abs(pos.Y - target.Position.Y) > 2)
+            if (!present.TryGetValue(target.StableId, out var icon) ||
+                Math.Abs(icon.Position.X - target.Position.X) + Math.Abs(icon.Position.Y - target.Position.Y) > 2)
                 return false;
         }
         return true;

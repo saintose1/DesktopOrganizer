@@ -269,6 +269,19 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             _positioningAvailable = available;
             // Polling observes Explorer, but must never infer a partial drop from individual bounds.
             ApplySnapshot(snapshot); CompleteGesture();
+            if (available && _operation is { Phase: RecoveryPhase.Applied } && !Busy())
+                CompleteRecovery(IconPlacement.ReturnPositions(_fences), snapshot);
+            if (available && !Busy() && _recovery.Count != 0)
+            {
+                var assigned = _fences.SelectMany(f => f.Icons).Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
+                if (_recovery.Any(t => !assigned.Contains(t.StableId) && _matched.TryGetValue(t.StableId, out var item) &&
+                    !OnMonitors(item) && _monitors.Any(m => t.Position.X >= m.X && t.Position.X < m.X + m.Width &&
+                        t.Position.Y >= m.Y && t.Position.Y < m.Y + m.Height)))
+                {
+                    QueueAll();
+                    return;
+                }
+            }
             if (available) await ReparkStrandedAsync(snapshot);
             if (available) RepairExpandedDrift();
             if (available) await AutoSortNewItemsAsync(snapshot);
@@ -335,11 +348,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             }, verified =>
             {
                 if (Busy() || _revision != revision || _explorerGesture.Sequence != sequence) return Task.FromResult(false);
-                var recovery = IconPlacement.ReturnPositions(changed); PrepareRecovery(recovery);
-                var accepted = SameState(source, changed) || _commit(changed);
-                if (accepted) CompleteRecovery(recovery);
-                return Task.FromResult(accepted);
-            }, _shutdown.Token);
+                return Task.FromResult(SameState(source, changed) || _commit(changed));
+            }, _shutdown.Token, prepare: basis => PrepareRecovery(IconPlacement.ReturnPositions(changed), basis),
+                applied: MarkApplied, finalize: verified => CompleteRecovery(IconPlacement.ReturnPositions(changed), verified, confirmed));
             ApplySnapshot(positioned);
             var assigned = _fences.SelectMany(f => f.Icons).Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
             foreach (var alias in renames.Keys.Where(id => !assigned.Contains(id))) _renames.Remove(alias);
@@ -471,7 +482,12 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         _host.Trace.Mark("Verify.correct", late.Count);
         ApplySnapshot(await _transaction.PositionVerifiedAsync(late, _shutdown.Token));
     }
-    public void ArmRecovery() => WriteRecovery(IconPlacement.ReturnPositions(_fences));
+    public void ArmRecovery()
+    {
+        LoadRecovery();
+        WriteRecovery(IconPlacement.ReturnPositions(_fences).Concat(_recovery)
+            .DistinctBy(t => t.StableId, FenceIconLayout.IdentityComparer).ToArray());
+    }
     private void QueueAll()
     {
         if (!Enabled || !_positioningAvailable || _disposed) return;
@@ -491,20 +507,70 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     private void LoadRecovery()
     {
         if (_recoveryLoaded) return;
-        _recovery = _recoveryStore?.Load() ?? []; _recoveryLoaded = true;
+        _recovery = _recoveryStore?.Load() ?? [];
+        _armedIds = _recovery.Select(t => t.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
+        _recoveryLoaded = true;
     }
-    private void PrepareRecovery(IReadOnlyList<DesktopIconTarget> next)
+    private IconRecoveryJournal? _operation;
+    private HashSet<string> _armedIds = new(FenceIconLayout.IdentityComparer);
+
+    private void PrepareRecovery(IReadOnlyList<DesktopIconTarget> next, DesktopIconSnapshot? basis = null)
     {
+        if (IsStopping || _disposed) throw new OperationCanceledException();
         LoadRecovery();
         if (next.Count != 0 && _recoveryStore is null) throw new InvalidOperationException("A recovery journal is required before parking real icons.");
-        var merged = _recovery.Concat(next).GroupBy(t => t.StableId, FenceIconLayout.IdentityComparer).Select(g => g.Last()).ToArray();
-        WriteRecovery(merged);
+        if (_operation is null && _recovery.SequenceEqual(next)) return; // already armed, e.g. ordinary parking repair
+        var present = basis is null ? _matched : FenceIconLayout.Match(basis.Icons);
+        var before = next.Where(t => present.ContainsKey(t.StableId))
+            .Select(t => new DesktopIconTarget(t.StableId, present[t.StableId].Position)).ToArray();
+        // Keep earlier debt. For a new assignment use its actual visible pre-move position until commit.
+        var pending = _recovery.Concat(before.Where(t => OnMonitors(present[t.StableId]))).Concat(next)
+            .DistinctBy(t => t.StableId, FenceIconLayout.IdentityComparer).ToArray();
+        var operation = new IconRecoveryJournal(2, Guid.NewGuid(), RecoveryPhase.Prepared, pending, before, next);
+        _recoveryStore?.SaveJournal(operation);
+        _operation = operation;
+        _recovery = pending;
+        _armedIds = pending.Select(t => t.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
     }
-    private void CompleteRecovery(IReadOnlyList<DesktopIconTarget> next) => WriteRecovery(next);
+
+    private void MarkApplied()
+    {
+        if (IsStopping || _disposed) throw new OperationCanceledException();
+        if (_operation is not null)
+        {
+            _operation = _operation with { Phase = RecoveryPhase.Applied };
+            _recoveryStore!.SaveJournal(_operation);
+        }
+    }
+
+    private void CompleteRecovery(IReadOnlyList<DesktopIconTarget> next, DesktopIconSnapshot verified,
+        IReadOnlySet<string>? deleted = null, IReadOnlyList<string>? released = null)
+    {
+        if (IsStopping || _disposed) return;
+        var hidden = ConcealedIds();
+        var present = FenceIconLayout.Match(verified.Icons);
+        var retained = IconPlacement.Unresolved(_recovery, verified, _monitors, hidden)
+            .Where(t => hidden.Contains(t.StableId) ||
+                (!(deleted?.Contains(t.StableId) == true && !present.ContainsKey(t.StableId)) &&
+                 !(released?.Contains(t.StableId, FenceIconLayout.IdentityComparer) == true &&
+                   present.TryGetValue(t.StableId, out var item) && OnMonitors(item))));
+        try { WriteRecovery(next.Concat(retained).DistinctBy(t => t.StableId, FenceIconLayout.IdentityComparer).ToArray()); }
+        catch (Exception error)
+        {
+            _logger.LogError(error, "Committed layout retained its recovery plan; finalization will be retried");
+            SetStatus("Desktop icons: " + error.Message);
+        }
+    }
+
     private void WriteRecovery(IReadOnlyList<DesktopIconTarget> next)
     {
-        if (_recovery.SequenceEqual(next)) return;
-        _recoveryStore?.Save(next); _recovery = next;
+        LoadRecovery();
+        if (_operation is null && _recovery.SequenceEqual(next)) return;
+        if (_recoveryStore is null && next.Count != 0) throw new InvalidOperationException("Missing recovery journal.");
+        _recoveryStore?.SaveJournal(new(2, _operation?.OperationId ?? Guid.NewGuid(), RecoveryPhase.Committed, next, [], next));
+        _recovery = next;
+        _armedIds = next.Select(t => t.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
+        _operation = null;
     }
     private void Enqueue(MoveBatch batch)
     {
@@ -531,12 +597,17 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                     if (batch.Verified)
                     {
                         PrepareRecovery(batch.Recovery!);
-                        ApplySnapshot(await _transaction.PositionVerifiedAsync(batch, _shutdown.Token));
-                        CompleteRecovery(batch.Recovery!);
+                        var verified = await _transaction.PositionVerifiedAsync(batch, _shutdown.Token);
+                        MarkApplied();
+                        CompleteRecovery(batch.Recovery!, verified);
+                        ApplySnapshot(verified);
                         _requested = true; // settle the Hidden attribute layer for the restored layout
                     }
                     else
                     {
+                        foreach (var target in batch)
+                            if (!_armedIds.Contains(target.StableId))
+                                throw new InvalidOperationException("Icon move has no recovery record.");
                         await _icons.PositionAsync(batch, _shutdown.Token);
                         if (_disposed) return;
                         foreach (var target in batch)
@@ -598,6 +669,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             LoadRecovery();
             var returns = _recovery.Concat(IconPlacement.ReturnPositions(_fences))
                 .GroupBy(t => t.StableId, FenceIconLayout.IdentityComparer).Select(g => g.Last()).ToArray();
+            WriteRecovery(returns);
             if (_concealment is not null && _concealment.Concealed.Count != 0)
             {
                 // Every item this application hid is shown again before exit, directly at its return position.
@@ -608,18 +680,15 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             }
             if (returns.Length == 0) return;
             var snapshot = await _icons.ReadAsync();
-            if (!snapshot.Connected)
+            if (!snapshot.Connected || !snapshot.CanPosition || snapshot.Error is not null)
             {
-                // Explorer is absent: keep the return journal for the next healthy session.
-                _logger.LogWarning("Explorer unavailable on exit; icon return journal retained");
+                _logger.LogWarning("Complete Shell inventory unavailable on exit; return journal retained");
                 return;
             }
-            var presentIds = snapshot.Icons.Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
-            var targets = FenceIconLayout.ChangedTargets(returns.Where(t => presentIds.Contains(t.StableId)).ToArray(), snapshot.Icons);
-            var current = FenceIconLayout.Match(snapshot.Icons);
-            var rollback = targets.Select(t => new DesktopIconTarget(t.StableId, current[t.StableId].Position)).ToArray();
-            await _transaction.ApplyAsync(targets, rollback, () => { WriteRecovery([]); return true; });
-            _logger.LogInformation("Graceful exit restored {Count} desktop icon positions", targets.Count);
+            var targets = FenceIconLayout.ChangedTargets(returns, snapshot.Icons);
+            var verified = await _transaction.PositionVerifiedAsync(targets, drop: true);
+            WriteRecovery(IconPlacement.Unresolved(returns, verified, _host.GetMonitorAreas(), ConcealedIds()));
+            _logger.LogInformation("Exit recovery: {Pending} positions pending", _recovery.Count);
         }
         catch
         {
@@ -642,6 +711,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             LoadRecovery();
             var returns = _recovery.Concat(IconPlacement.ReturnPositions(_fences))
                 .GroupBy(t => t.StableId, FenceIconLayout.IdentityComparer).Select(g => g.Last()).ToArray();
+            WriteRecovery(returns);
             if (returns.Length == 0) return;
             using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
             var readTask = _icons.ReadAsync(timeout.Token);
@@ -655,8 +725,10 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                 var moveTask = _icons.PositionAsync(targets, timeout.Token);
                 if (!moveTask.Wait(TimeSpan.FromMilliseconds(750))) return;
             }
-            WriteRecovery([]);
-            _logger.LogInformation("Session ending restored {Count} parked desktop icon positions", targets.Count);
+            var check = _icons.ReadAsync(timeout.Token);
+            if (!check.Wait(TimeSpan.FromMilliseconds(500)) || !IconPlacement.AtTargets(check.Result, targets)) return;
+            WriteRecovery(IconPlacement.Unresolved(returns, check.Result, _host.GetMonitorAreas(), ConcealedIds()));
+            _logger.LogInformation("Session ending recovery: {Pending} positions pending", _recovery.Count);
         }
         catch (Exception error) { _logger.LogWarning(error, "Session ending could not restore parked icons; recovery journal retained"); }
     }

@@ -55,8 +55,8 @@ if (args.Length == 2 && args[0] == "--recover-desktop")
     if (DesktopDiagnostics.Inspect(desktop).Count != 0) throw new InvalidOperationException("Live Fence surfaces prevent recovery.");
     var directory = Path.GetFullPath(args[1]);
     // Reuse the HWND/PID-validated crash journal; never guess another renderer's original properties.
-    using (var host = new Win32DesktopHost(discovery, NullLogger<Win32DesktopHost>.Instance, Path.Combine(directory, "desktop-presentation.json")))
-        if (!host.Connect()) throw new InvalidOperationException("Explorer recovery host unavailable.");
+    using (var layer = new ExplorerIconLayer(desktop, discovery, NullLogger<ExplorerIconLayer>.Instance,
+        Path.Combine(directory, "desktop-presentation.json"), enabled: false)) { }
     Console.WriteLine("Original Explorer presentation restored: " + DesktopDiagnostics.CompositionState(desktop));
     using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
     var snapshot = await icons.ReadAsync();
@@ -64,14 +64,16 @@ if (args.Length == 2 && args[0] == "--recover-desktop")
     var journal = new JsonIconRecoveryStore(directory, NullLogger<JsonIconRecoveryStore>.Instance);
     var present = FenceIconLayout.Match(snapshot.Icons);
     var monitors = DesktopDiagnostics.MonitorAreas();
-    var targets = journal.Load().Where(t => present.TryGetValue(t.StableId, out var icon) &&
-        !monitors.Any(m => icon.Bounds.X < m.X + m.Width && icon.Bounds.X + icon.Bounds.Width > m.X &&
-            icon.Bounds.Y < m.Y + m.Height && icon.Bounds.Y + icon.Bounds.Height > m.Y)).ToArray();
+    var pending = journal.Load();
+    var targets = pending.Where(t => present.TryGetValue(t.StableId, out var icon) &&
+        !IconPlacement.Visible(icon, monitors)).ToArray();
     if (targets.Length != 0) await icons.PositionDropAsync(targets);
-    if (!IconPlacement.AtTargets(await icons.ReadAsync(), targets)) throw new InvalidOperationException("Recovery position readback failed; journal retained.");
-    journal.Save([]);
-    Console.WriteLine($"Returned {targets.Length} parked icons to recorded return positions; visible desktop items unchanged.");
-    return 0;
+    var verified = await icons.ReadAsync();
+    if (!IconPlacement.AtTargets(verified, targets)) throw new InvalidOperationException("Recovery position readback failed; journal retained.");
+    var remaining = IconPlacement.Unresolved(pending, verified, monitors);
+    journal.Save(remaining);
+    Console.WriteLine($"Verified {pending.Count - remaining.Count} return positions, {remaining.Count} unresolved. Visible desktop items unchanged.");
+    return remaining.Count == 0 ? 0 : 1;
 }
 if (args.Length == 1 && args[0] == "--shell-hook-probe")
 {

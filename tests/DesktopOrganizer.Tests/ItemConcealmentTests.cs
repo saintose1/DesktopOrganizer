@@ -6,6 +6,24 @@ namespace DesktopOrganizer.Tests;
 /// <summary>Hidden-attribute journal on temporary files outside the desktop; Explorer presentation is not verified here.</summary>
 public sealed class ItemConcealmentTests
 {
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[null]")]
+    [InlineData("{")]
+    public async Task DamagedJournalBlocksConcealment(string json)
+    {
+        using var root = new TestDirectory();
+        var journal = Path.Combine(root.DirectoryPath, HiddenItemsRecovery.JournalName);
+        var path = Path.Combine(root.DirectoryPath, "item.txt");
+        File.WriteAllText(journal, json);
+        File.WriteAllText(path, "fixture");
+        using var service = new DesktopIconService(NullLogger<DesktopIconService>.Instance,
+            NullLogger<DesktopDiscovery>.Instance, null, journal) { FileSystemOnly = true };
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.ConcealAsync([path], TestContext.Current.CancellationToken));
+        Assert.False(File.GetAttributes(path).HasFlag(FileAttributes.Hidden));
+        Assert.Equal(json, File.ReadAllText(journal));
+    }
+
     [Fact]
     public async Task FailedConcealmentJournalDoesNotHideOrRegisterItems()
     {
