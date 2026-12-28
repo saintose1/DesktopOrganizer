@@ -190,7 +190,11 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             _shellHook.FenceWheelScrolled += OnShellHookWheel;
         }
         var hookReattached = false;
-        if (!_shellHook.IsAttachedTo(Handles)) hookReattached = _shellHook.TryAttach(Handles);
+        if (!_shellHook.IsAttachedTo(Handles))
+        {
+            if (QuickHideActive) SetQuickHide(false);
+            hookReattached = _shellHook.TryAttach(Handles);
+        }
         _iconLayer ??= new ExplorerIconLayer(Handles, discovery, _logger, presentationRecoveryPath, _probeCompositionEnabled && _windows.Count != 0, Trace);
         _iconEvents.Changed -= OnIconsChanged;
         _iconEvents.Changed += OnIconsChanged;

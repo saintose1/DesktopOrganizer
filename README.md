@@ -6,7 +6,7 @@
 **English.** An open-source desktop organizer for Windows 10/11 in the spirit of Fences: group your real
 desktop icons into translucent panels that collapse, expand on hover, snap to screen edges and to each
 other, and automatically collect new files by name rules (`*.png; *.lnk; Steam*`). Icons stay real
-Explorer items — clicks, double-clicks, drag and drop work natively; no DLL injection, no overlay.
+Explorer items — clicks, double-clicks, drag and drop work natively; the optional native ShellHook runs inside Explorer, without a desktop overlay.
 The interface is available in English and Russian (Settings → Language).
 
 - **Install:** download `DesktopOrganizer-<version>-setup.exe` (per-user, no admin rights) or the portable
@@ -168,7 +168,7 @@ GitHub используется как **приватный backup исходн�
 - `tools/` — исходники диагностических, benchmark и branding utilities;
   их локальные outputs не входят в repository.
 
-Приложение не подменяет Explorer, не внедряет DLL и не создаёт полноэкранный overlay.
+Приложение не подменяет Explorer, использует нативную DLL в процессе Explorer и не создаёт полноэкранный overlay. При неподтверждённом возврате из обработчика отключённая DLL может оставаться загруженной до завершения Explorer.
 
 ## Ограничения и checkpoints
 

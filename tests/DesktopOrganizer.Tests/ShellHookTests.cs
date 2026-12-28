@@ -98,7 +98,13 @@ public sealed class ShellHookTests
             nint parent = 0, list = 0;
             ushort atom = 0;
             var className = "DesktopOrganizer.TestHost." + Guid.NewGuid().ToString("N");
-            NativeMethods.WindowProc proc = NativeMethods.DefWindowProc;
+            Action? onDraw = null;
+            NativeMethods.WindowProc proc = (hwnd, message, wp, lp) =>
+            {
+                if (message == 0x4E && lp != 0 && Marshal.ReadInt32(lp, 2 * IntPtr.Size) == -12)
+                    onDraw?.Invoke(); // NM_CUSTOMDRAW, nested below our DefView subclass
+                return NativeMethods.DefWindowProc(hwnd, message, wp, lp);
+            };
             try
             {
                 var icc = new InitCommonControlsExData { Size = 8, Icc = 1 }; // ICC_LISTVIEW_CLASSES
@@ -190,6 +196,33 @@ public sealed class ShellHookTests
                 Assert.True(bridge.DetachConfirmed);
                 PumpMessages();
                 Assert.False(bridge.IsAttached);
+                Assert.True(bridge.TryAttach(handles));
+                using var observed = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(bridge.MappingName);
+                using var status = observed.CreateViewAccessor();
+                var attachedOffset = Marshal.OffsetOf<ShellHookBridge.ShellHookSharedState>("Attached").ToInt32();
+                var stillHeld = false;
+                onDraw = () =>
+                {
+                    onDraw = null;
+                    bridge.Detach();
+                    Thread.Sleep(5200); // Longer than the old unconditional unload timeout.
+                    stillHeld = status.ReadUInt32(attachedOffset) != 0;
+                };
+                PrintToMemoryDc(list, 400, 400);
+                Assert.True(stillHeld);
+                Assert.Equal(0u, status.ReadUInt32(attachedOffset));
+                Assert.False(bridge.DetachConfirmed); // Nested request could not claim synchronous completion.
+                Assert.True(bridge.TryAttach(handles));
+                bridge.Detach();
+                Assert.True(bridge.DetachConfirmed);
+                Assert.True(bridge.TryAttach(handles));
+                using var ownerMap = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(bridge.MappingName);
+                using var owner = ownerMap.CreateViewAccessor();
+                owner.Write(Marshal.OffsetOf<ShellHookBridge.ShellHookSharedState>("HostPid").ToInt32(), 0u);
+                NativeMethods.SendMessage(list, 0x203, 1, Pack(380, 380));
+                PumpMessages();
+                Assert.False(bridge.IsAttached);
+                Assert.Equal(1, quickHideCalls);
                 Assert.Equal(123456, view.ReadInt32(0));
                 done.SetResult();
             }
@@ -296,6 +329,23 @@ public sealed class ShellHookTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await done.Task;
+    }
+
+    [Fact]
+    public void MissingExportsRemainSafeOnRetry()
+    {
+        using var bridge = new ShellHookBridge(NullLogger<ShellHookBridge>.Instance,
+            Path.Combine(Environment.SystemDirectory, "kernel32.dll")) { LocalWindowsOnly = true };
+        var window = NativeMethods.CreateWindowEx(0, "STATIC", "", 0, 0, 0, 1, 1, -3, 0, 0, 0);
+        Assert.NotEqual(0, window);
+        try
+        {
+            var handles = new DesktopHandles(window, 0, window, window, window, (uint)Environment.ProcessId);
+            Assert.False(bridge.TryAttach(handles));
+            Assert.False(bridge.TryAttach(handles));
+            Assert.False(bridge.DetachConfirmed);
+        }
+        finally { NativeMethods.DestroyWindow(window); }
     }
 
     private static void PrintToMemoryDc(nint window, int width, int height)

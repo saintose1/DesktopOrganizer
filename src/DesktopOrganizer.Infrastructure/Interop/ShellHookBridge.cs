@@ -44,7 +44,8 @@ public sealed unsafe class ShellHookBridge : IDisposable
     private const uint WmQuickHide = 0x8000 + 0x101;
     private const uint WmFenceWheel = 0x8000 + 0x102;
     private const uint WmDetached = 0x8000 + 0x103;
-    private readonly ulong _session = BitConverter.ToUInt64(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)) | 1UL;
+    private ulong _session = NewSession();
+    private static ulong NewSession() => BitConverter.ToUInt64(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)) | 1UL;
     internal string MappingName => $@"Local\DesktopOrganizer.ShellHook.v1.{_session:X16}";
     internal bool LocalWindowsOnly { get; init; }
     internal bool DetachConfirmed { get; private set; }
@@ -60,7 +61,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
     private ushort _classAtom;
     private nint _module;
     private delegate* unmanaged[Stdcall]<nint, nint, ulong, int> _attachFn;
-    private delegate* unmanaged[Stdcall]<nint, int> _detachFn;
+    private delegate* unmanaged[Stdcall]<nint, ulong, int> _detachFn;
     private delegate* unmanaged[Stdcall]<nint, int> _refreshFn;
 
     private MemoryMappedFile? _shm;
@@ -125,6 +126,11 @@ public sealed unsafe class ShellHookBridge : IDisposable
         try
         {
             DetachConfirmed = false;
+            if (_shm is not null)
+            {
+                ReleaseMapping();
+                _session = NewSession();
+            }
             EnsureReceiverWindow();
             EnsureSharedMemory();
 
@@ -142,25 +148,31 @@ public sealed unsafe class ShellHookBridge : IDisposable
 
             if (_module == 0)
             {
-                _module = NativeLibrary.Load(_dllPath);
-                _attachFn = (delegate* unmanaged[Stdcall]<nint, nint, ulong, int>)NativeLibrary.GetExport(_module, "DO_AttachSession");
-                _detachFn = (delegate* unmanaged[Stdcall]<nint, int>)NativeLibrary.GetExport(_module, "DO_Detach");
-                _refreshFn = (delegate* unmanaged[Stdcall]<nint, int>)NativeLibrary.GetExport(_module, "DO_Refresh");
+                var module = NativeLibrary.Load(_dllPath);
+                try
+                {
+                    var attach = NativeLibrary.GetExport(module, "DO_AttachSession");
+                    var detach = NativeLibrary.GetExport(module, "DO_DetachSession");
+                    var refresh = NativeLibrary.GetExport(module, "DO_Refresh");
+                    _attachFn = (delegate* unmanaged[Stdcall]<nint, nint, ulong, int>)attach;
+                    _detachFn = (delegate* unmanaged[Stdcall]<nint, ulong, int>)detach;
+                    _refreshFn = (delegate* unmanaged[Stdcall]<nint, int>)refresh;
+                    _module = module;
+                }
+                catch { NativeLibrary.Free(module); throw; }
             }
 
-            if (_attachFn is null || _detachFn is null || _refreshFn is null ||
-                _attachFn(handles.DefView, handles.IconList, _session) == 0)
+            _handles = handles;
+            if (_attachFn(handles.DefView, handles.IconList, _session) == 0)
             {
                 _logger.LogWarning("DesktopOrganizer.ShellHook DO_Attach returned false; falling back to out-of-process mode");
-                Volatile.Write(ref _state->Active, 0);
-                Volatile.Write(ref _state->Attached, 0);
+                Detach();
                 return false;
             }
 
             var attached = Volatile.Read(ref _state->Attached) != 0;
             if (attached)
             {
-                _handles = handles;
                 _logger.LogInformation("Native Explorer ShellHook attached to DefView=0x{DefView:X}; ListView=0x{List:X}", handles.DefView, handles.IconList);
             }
             else
@@ -252,7 +264,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
             try
             {
                 DetachConfirmed = _state is not null && Volatile.Read(ref _state->Attached) != 0 &&
-                    _detachFn(handles.DefView) != 0 && Volatile.Read(ref _state->Attached) == 0;
+                    _detachFn(handles.DefView, _session) != 0 && Volatile.Read(ref _state->Attached) == 0;
             }
             catch (Exception error) { _logger.LogDebug(error, "ShellHook DO_Detach interrupted"); }
         }
@@ -275,6 +287,18 @@ public sealed unsafe class ShellHookBridge : IDisposable
             NativeMethods.UnregisterClass(_className, NativeMethods.GetModuleHandle(null));
             _classAtom = 0;
         }
+        ReleaseMapping();
+        if (_module != 0)
+        {
+            NativeLibrary.Free(_module);
+            _module = 0;
+            _attachFn = null; _detachFn = null; _refreshFn = null;
+        }
+        GC.KeepAlive(_proc);
+    }
+
+    private void ReleaseMapping()
+    {
         if (_view is not null)
         {
             if (_basePtr is not null) { _view.SafeMemoryMappedViewHandle.ReleasePointer(); _basePtr = null; _state = null; }
@@ -283,13 +307,6 @@ public sealed unsafe class ShellHookBridge : IDisposable
         }
         _shm?.Dispose();
         _shm = null;
-        if (_module != 0)
-        {
-            NativeLibrary.Free(_module);
-            _module = 0;
-            _attachFn = null; _detachFn = null; _refreshFn = null;
-        }
-        GC.KeepAlive(_proc);
     }
 
     private void EnsureReceiverWindow()
@@ -326,6 +343,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
         {
             try
             {
+                if (bridge._disposed || (message != WmDetached && !bridge.IsAttached)) return 0;
                 if (message == WmQuickHide) { bridge.QuickHideRequested?.Invoke(); return 0; }
                 if (message == WmFenceWheel)
                 {
@@ -335,7 +353,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
                     bridge.FenceWheelScrolled?.Invoke(fenceIndex, delta);
                     return 0;
                 }
-                if (message == WmDetached) { bridge.Detached?.Invoke(); return 0; }
+                if (message == WmDetached && unchecked((ulong)lParam) == bridge._session) { bridge.Detached?.Invoke(); return 0; }
             }
             catch (Exception error) { bridge._logger.LogWarning(error, "ShellHook message handler interrupted"); }
         }

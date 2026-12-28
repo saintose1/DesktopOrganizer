@@ -291,7 +291,7 @@ Post-drop flash и застывание припаркованных значк�
 
 ## Нативная интеграция Explorer уровня Stardock Fences (`DesktopOrganizer.ShellHook.dll`)
 
-- [x] Нативная C++ Win32 DLL `src/DesktopOrganizer.ShellHook/DesktopOrganizer.ShellHook.dll` (~19 КБ, UCRT64 `g++`, без внешних зависимостей и без .NET CLR в `explorer.exe`). Однократный bootstrap через `WH_CALLWNDPROC` → `SetWindowSubclass` на `SHELLDLL_DefView`/`SysListView32` → немедленный unhook и авто-выгрузка (`FreeLibraryAndExitThread`) при закрытии или падении хоста.
+- [x] Нативная C++ Win32 DLL `src/DesktopOrganizer.ShellHook/DesktopOrganizer.ShellHook.dll` (~19 КБ, UCRT64 `g++`, без внешних зависимостей и без .NET CLR в `explorer.exe`). Однократный bootstrap через `WH_CALLWNDPROC` → `SetWindowSubclass` на `SHELLDLL_DefView`/`SysListView32` → немедленный unhook и условная выгрузка (`FreeLibraryAndExitThread`). При закрытии или потере хоста требуется снять оба subclass и подтвердить возврат UI-потока после крайнего callback. При неопределённости отключённая DLL остаётся до конца процесса.
 - [x] Shared-memory мост (`ShellHookBridge.cs`, 3656 байт, ABI проверен `static_assert` и тестами): мгновенное скрытие в `NM_CUSTOMDRAW` (`CDRF_SKIPDEFAULT`) без 650 мс `FileAttributes.Hidden` и без вспышек при drop, попиксельная обрезка иконок (`IntersectClipRect` + `RestoreDC`) при анимации и прокрутке.
 - [x] Прокрутка колёсиком мыши внутри Fence (`FenceScrollGeometry`, `WM_MOUSEWHEEL` с сохранением `Ctrl+Wheel` зума) и индикатор полосы прокрутки.
 - [x] Quick-Hide по двойному клику по пустому рабочему столу (`WM_LBUTTONDBLCLK` → `SetQuickHide`).
