@@ -123,6 +123,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         {
             _observationRead?.Cancel(); // Do not make the real gesture wait behind a full idle inventory read.
             if (input.SelectionSnapshot is null) _host.Trace.Begin();
+            _releaseTimer.Start();
             _previousMissing.Clear();
             _beforeExplorerDrag = _matched.Values.ToArray();
             _explorerGesture.Begin(input.Point, input.Background); _selectionRead = null;
@@ -147,7 +148,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         }
         else if (input.Phase == ExplorerPointerPhase.Cancelled)
         {
-            _explorerGesture.Cancel(); _selectionRead = null; _releaseTimer.Start();
+            _observationRead?.Cancel();
+            _explorerGesture.Cancel(); _selectionRead = null; _beforeExplorerDrag = [];
+            _releaseTimer.Start();
         }
     }
     private async Task CaptureSelectionAsync(Task<DesktopSelection> snapshot, long sequence)
@@ -198,7 +201,11 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     }
     private void OnReleaseTick(object? sender, EventArgs args)
     {
-        if (ExplorerBusy()) return;
+        if (_disposed || IsStopping) { _releaseTimer.Stop(); return; }
+        _host.CheckExplorerGesture();
+        if (_pending is not null && _state == CoordinatorState.Idle && !ExplorerPositioningBusy())
+            RunObserved(MoveLatestAsync(), nameof(MoveLatestAsync));
+        if (ExplorerBusy() || _pending is not null) return;
         _releaseTimer.Stop(); RequestObservation(DispatcherPriority.Input);
     }
     private void RequestObservation(DispatcherPriority priority = DispatcherPriority.Background)
@@ -230,7 +237,12 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         var sequence = _explorerGesture.Sequence;
         try
         {
-            if (_selectionRead is not null) await _selectionRead;
+            if (_selectionRead is not null)
+            {
+                _observationRead = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+                await _selectionRead.WaitAsync(_observationRead.Token);
+                _observationRead.Dispose(); _observationRead = null;
+            }
             if (Busy() || _explorerGesture.Sequence != sequence) { RequestObservation(DispatcherPriority.Input); return; }
             if (_initialized && _positioningAvailable && Enabled && _host.PresentationConnected &&
                 _explorerGesture.Drop is { DesktopTarget: true } drop &&
@@ -268,7 +280,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             }
             _positioningAvailable = available;
             // Polling observes Explorer, but must never infer a partial drop from individual bounds.
-            ApplySnapshot(snapshot); CompleteGesture();
+            ApplySnapshot(snapshot); CompleteGesture(sequence);
             if (available && _operation is { Phase: RecoveryPhase.Applied } && !Busy())
                 CompleteRecovery(IconPlacement.ReturnPositions(_fences), snapshot);
             if (available && !Busy() && _recovery.Count != 0)
@@ -294,7 +306,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             _host.Trace.Mark("Reconciliation.failure");
             _logger.LogWarning(exception, "Desktop icon reconciliation failed; durable assignment was not advanced");
             SetStatus("Desktop icons: " + exception.Message);
-            if (_explorerGesture.Phase == ExplorerGesturePhase.PostDropReconciliation) CompleteGesture();
+            if (_explorerGesture.Phase == ExplorerGesturePhase.PostDropReconciliation) CompleteGesture(sequence);
         }
         finally
         {
@@ -350,7 +362,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                 if (Busy() || _revision != revision || _explorerGesture.Sequence != sequence) return Task.FromResult(false);
                 return Task.FromResult(SameState(source, changed) || _commit(changed));
             }, _shutdown.Token, prepare: basis => PrepareRecovery(IconPlacement.ReturnPositions(changed), basis),
-                applied: MarkApplied, finalize: verified => CompleteRecovery(IconPlacement.ReturnPositions(changed), verified, confirmed));
+                applied: MarkApplied, finalize: verified => CompleteRecovery(IconPlacement.ReturnPositions(changed), verified, confirmed),
+                canRollback: () => CanRollback(sequence, revision));
             ApplySnapshot(positioned);
             var assigned = _fences.SelectMany(f => f.Icons).Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
             foreach (var alias in renames.Keys.Where(id => !assigned.Contains(id))) _renames.Remove(alias);
@@ -363,10 +376,15 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     private bool ExplorerPositioningBusy() => _host.HasExplorerGesture ||
         _explorerGesture.BlocksFencePresentation(InteractionActive || _host.HasActiveInteraction, _host.IsExplorerDragging);
     private bool Busy() => _disposed || InteractionActive || _host.HasActiveInteraction || ExplorerBusy();
-    private void CompleteGesture()
+    private bool CanRollback(long sequence, long revision) =>
+        !IsStopping && !Busy() && _revision == revision && _explorerGesture.Sequence == sequence;
+
+    private void CompleteGesture(long sequence)
     {
-        _host.Trace.Complete(_explorerGesture.Drop is null ? "selection/click/cancel" : "drop");
-        _explorerGesture.Reset(); _selectionRead = null; _beforeExplorerDrag = [];
+        var wasDrop = _explorerGesture.Drop is not null;
+        if (!_explorerGesture.TryComplete(sequence)) return;
+        _host.Trace.Complete(wasDrop ? "drop" : "selection/click/cancel");
+        _selectionRead = null; _beforeExplorerDrag = [];
         if (_layoutDeferred) { _layoutDeferred = false; QueueAll(); }
         GestureSettled?.Invoke();
     }
@@ -575,7 +593,17 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     private void Enqueue(MoveBatch batch)
     {
         if (_disposed) { batch.Completion?.TrySetCanceled(); batch.Dispose(); return; }
-        if (batch.Count == 0 && !batch.Verified) { batch.Present?.Invoke(); _host.FlushDamage(); LastPresentationAt = Stopwatch.GetTimestamp(); batch.Completion?.TrySetResult(); batch.Dispose(); return; }
+        if (batch.Count == 0 && !batch.Verified)
+        {
+            try
+            {
+                batch.Present?.Invoke(); _host.FlushDamage(); LastPresentationAt = Stopwatch.GetTimestamp();
+                batch.Completion?.TrySetResult();
+            }
+            catch (Exception e) when (batch.Completion is not null) { batch.Completion.TrySetException(e); }
+            finally { batch.Dispose(); }
+            return;
+        }
         if (_idle is null || _idle.Task.IsCompleted) _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending?.Completion?.TrySetCanceled(); _pending?.Dispose(); _pending = batch;
         if (_state == CoordinatorState.Idle) RunObserved(MoveLatestAsync(), nameof(MoveLatestAsync));
@@ -598,6 +626,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                     {
                         PrepareRecovery(batch.Recovery!);
                         var verified = await _transaction.PositionVerifiedAsync(batch, _shutdown.Token);
+                        if (_disposed || IsStopping) return;
                         MarkApplied();
                         CompleteRecovery(batch.Recovery!, verified);
                         ApplySnapshot(verified);
@@ -609,7 +638,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                             if (!_armedIds.Contains(target.StableId))
                                 throw new InvalidOperationException("Icon move has no recovery record.");
                         await _icons.PositionAsync(batch, _shutdown.Token);
-                        if (_disposed) return;
+                        if (_disposed || IsStopping) return;
                         foreach (var target in batch)
                         {
                             if (!_matched.TryGetValue(target.StableId, out var old)) continue;
@@ -628,11 +657,16 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                     batch.Completion?.TrySetResult();
                     _lastMoveError = null;
                 }
+                catch (OperationCanceledException) { throw; }
                 catch (Exception error) { batch.Completion?.TrySetException(error); throw; }
                 finally { batch.Dispose(); }
             }
         }
-        catch (OperationCanceledException error) { _idle?.TrySetCanceled(error.CancellationToken); }
+        catch (OperationCanceledException error)
+        {
+            if (_pending is null) _idle?.TrySetCanceled(error.CancellationToken);
+            else _releaseTimer.Start();
+        }
         catch (Exception exception)
         {
             if (_lastMoveError != exception.Message) _logger.LogWarning(exception, "Could not position desktop icons; recovery journal retained");
@@ -754,12 +788,13 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         _host.EnvironmentChanged -= OnHostEnvironmentChanged;
         _timer.Stop(); _timer.Tick -= OnTick; _releaseTimer.Stop(); _releaseTimer.Tick -= OnReleaseTick;
         _followUp.Stop();
+        _explorerGesture.Reset(); _selectionRead = null;
         _shutdown.Cancel(); _pending?.Completion?.TrySetCanceled(); _pending?.Dispose(); _pending = null;
         _shutdown.Dispose();
         _idle?.TrySetCanceled();
         // Parking survives restarts; parked-icons.json allows explicit recovery without the app.
     }
-    private sealed class MoveBatch : IReadOnlyList<DesktopIconTarget>, IDisposable
+    internal sealed class MoveBatch : IReadOnlyList<DesktopIconTarget>, IDisposable
     {
         private DesktopIconTarget[] _items;
         public bool Verified { get; init; }
@@ -773,6 +808,6 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         public void Add(DesktopIconTarget item) => _items[Count++] = item;
         public IEnumerator<DesktopIconTarget> GetEnumerator() { for (var i = 0; i < Count; i++) yield return _items[i]; }
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-        public void Dispose() { ArrayPool<DesktopIconTarget>.Shared.Return(_items, clearArray: true); _items = []; Count = 0; }
+        public void Dispose() { Completion?.TrySetCanceled(); ArrayPool<DesktopIconTarget>.Shared.Return(_items, clearArray: true); _items = []; Count = 0; }
     }
 }

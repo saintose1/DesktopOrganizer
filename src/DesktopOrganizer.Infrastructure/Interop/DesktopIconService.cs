@@ -175,7 +175,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         private void FreeClones() { foreach (var clone in _clones.Values) Marshal.FreeCoTaskMem(clone); _clones.Clear(); }
     }
     public Task<DesktopSelection> ReadSelectionAsync(DesktopPoint pressPoint, CancellationToken cancellationToken = default) =>
-        _worker.Run(() => GetSession().Selection(pressPoint, cancellationToken), cancellationToken);
+        _worker.Run(() => GetSession().Selection(pressPoint, cancellationToken), cancellationToken, selection: true);
     public Task PositionDropAsync(IReadOnlyList<DesktopIconTarget> targets, CancellationToken cancellationToken = default) =>
         _worker.Run(() => { GetSession().Position(targets, cancellationToken, deferRedraw: true); return true; }, cancellationToken);
     public Task ReconcileDropAsync(Func<DesktopIconSnapshot, IReadOnlyList<DesktopIconTarget>> layout,

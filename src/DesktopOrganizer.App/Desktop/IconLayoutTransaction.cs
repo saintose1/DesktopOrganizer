@@ -12,7 +12,8 @@ public sealed class IconLayoutTransaction(IDesktopIconService icons)
     public async Task<DesktopIconSnapshot> ApplyPlannedAsync(Func<DesktopIconSnapshot, IReadOnlyList<DesktopIconTarget>> layout,
         Func<DesktopIconSnapshot, Task<bool>> commit, CancellationToken cancellationToken = default,
         Func<string, bool>? keepOnRollback = null, IReadOnlySet<string>? positionScope = null,
-        Action<DesktopIconSnapshot>? prepare = null, Action? applied = null, Action<DesktopIconSnapshot>? finalize = null)
+        Action<DesktopIconSnapshot>? prepare = null, Action? applied = null, Action<DesktopIconSnapshot>? finalize = null,
+        Func<bool>? canRollback = null)
     {
         IReadOnlyList<DesktopIconTarget> targets = [], rollback = [];
         DesktopIconSnapshot? basis = null;
@@ -59,11 +60,11 @@ public sealed class IconLayoutTransaction(IDesktopIconService icons)
                 snapshot = await PositionVerifiedAsync(targets, cancellationToken, drop: true);
             }
             applied?.Invoke();
-            if (!await commit(snapshot)) throw new InvalidOperationException("Icon layout commit rejected; original positions restored.");
+            if (!await commit(snapshot)) throw new InvalidOperationException("Icon layout commit rejected.");
         }
         catch (Exception failure)
         {
-            if (attempted) await RollbackAsync(rollback, failure);
+            if (attempted && canRollback?.Invoke() != false) await RollbackAsync(rollback, failure);
             throw;
         }
         // The membership is durable. A journal failure must never roll back the Shell now.

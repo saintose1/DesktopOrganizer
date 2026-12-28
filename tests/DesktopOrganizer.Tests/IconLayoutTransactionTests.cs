@@ -155,6 +155,29 @@ public sealed class IconLayoutTransactionTests
         Assert.Equal(new DesktopPoint(90, 40), native.Position);
     }
 
+    [Fact]
+    public async Task RejectedOldDropCannotRollBackOrCompleteNewGesture()
+    {
+        var native = new PlannedTransport();
+        var gesture = new ExplorerGesture();
+        gesture.Begin(default, false);
+        gesture.Release(default, true);
+        var sequence = gesture.Sequence;
+        var accept = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var task = new IconLayoutTransaction(native).ApplyPlannedAsync(_ => [new("A", new(200, 200))],
+            _ => accept.Task, TestContext.Current.CancellationToken, canRollback: () => sequence == gesture.Sequence);
+        gesture.Begin(default, false);
+        gesture.Capture(gesture.Sequence, new(["A", "B"], "A"));
+        gesture.StartDrag();
+        gesture.Release(default, true);
+        accept.SetResult(false);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => task);
+        Assert.False(gesture.TryComplete(sequence));
+        Assert.Equal(["A", "B"], gesture.Drop!.DraggedIds);
+        Assert.Equal(1, native.PositionCalls);
+        Assert.True(gesture.TryComplete(gesture.Sequence));
+    }
+
     private class RecordingTransport : IDesktopIconService, IDesktopDropPositioner
     {
         public List<string> Operations { get; } = [];

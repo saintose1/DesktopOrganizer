@@ -88,5 +88,12 @@ public sealed class ExplorerGesture
     {
         Sequence++; Phase = ExplorerGesturePhase.PostDropReconciliation; _item = null; _ids = []; _initial = []; _dragStarted = false;
     }
+    public bool TryComplete(long expectedSequence)
+    {
+        if (Sequence != expectedSequence || InProgress) return false;
+        Reset();
+        return true;
+    }
+
     public void Reset() { Sequence++; Phase = ExplorerGesturePhase.Idle; _item = null; _ids = []; _initial = []; _dragStarted = false; }
 }

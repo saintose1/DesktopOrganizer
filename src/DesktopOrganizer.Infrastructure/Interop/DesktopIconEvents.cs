@@ -23,6 +23,39 @@ internal sealed class DesktopIconEvents : IDisposable
     private static bool _registered;
     private nint _receiver;
     private bool _desktopPress;
+    private uint _oleThread;
+    private long _releasedAt;
+
+    internal static bool LostRelease(bool validHost, bool interactive, bool pressed, bool capture, bool ole, TimeSpan quiet) =>
+        !validHost || (interactive && !pressed && !capture && !ole && quiet >= TimeSpan.FromMilliseconds(250));
+
+    internal void CheckGesture()
+    {
+        if (!_desktopPress || _handles is not { } handles) return;
+        var thread = NativeMethods.GetWindowThreadProcessId(handles.IconList, out var pid);
+        var valid = thread != 0 && pid == handles.ProcessId && NativeMethods.GetParent(handles.IconList) == handles.DefView;
+        var active = NativeMethods.GetCursorPos(out _);
+        var down = (NativeMethods.GetAsyncKeyState(1) & 0x8000) != 0;
+        var capture = valid && Captured(thread);
+        var ole = _oleThread != 0 && _oleThread != thread && Captured(_oleThread);
+        if (!active || down || capture || ole) _releasedAt = 0;
+        else if (_releasedAt == 0) _releasedAt = Stopwatch.GetTimestamp();
+        if (LostRelease(valid, active, down, capture, ole, Stopwatch.GetElapsedTime(_releasedAt))) CancelPress();
+
+        static bool Captured(uint tid)
+        {
+            var info = new NativeMethods.GuiThreadInfo { Size = (uint)Marshal.SizeOf<NativeMethods.GuiThreadInfo>() };
+            return NativeMethods.GetGUIThreadInfo(tid, ref info) && info.Capture != 0;
+        }
+    }
+
+    private void CancelPress()
+    {
+        if (!_desktopPress) return;
+        _desktopPress = _dragNotified = false;
+        _oleThread = 0;
+        Pointer?.Invoke(new(ExplorerPointerPhase.Cancelled, default, false, false));
+    }
     private NativeMethods.Point _pressPoint;
     private bool _dragNotified;
     private int _dragX, _dragY;
@@ -143,6 +176,7 @@ internal sealed class DesktopIconEvents : IDisposable
     private void BeginPress(NativeMethods.Point point)
     {
         _trace?.Begin();
+        _releasedAt = 0; _oleThread = 0;
         _desktopPress = true; _pressPoint = point; _dragNotified = false;
         _dragX = Math.Max(4, NativeMethods.GetSystemMetrics(68)); _dragY = Math.Max(4, NativeMethods.GetSystemMetrics(69));
         var selection = SelectionReader?.ReadSelectionAsync(new(point.X, point.Y));
@@ -167,14 +201,14 @@ internal sealed class DesktopIconEvents : IDisposable
         // Pure Z-order reorder (e.g., Alt-Tab / focus change) only updates Fence stacking, never full icon enumeration.
         if (kind == 0x8004) { StackingChanged?.Invoke(); return; }
         if (kind == 0x8) return;
-        if (kind == 0xE) NotifyDrag();
+        if (kind == 0xE) { _oleThread = thread; NotifyDrag(); }
+        if (kind == 0xF) _oleThread = 0;
         if (kind == 0xF) _trace?.Mark("Explorer.OLE.end");
         if (kind == 0x9 && _dragNotified) _trace?.Mark("Explorer.capture.end");
         if (kind == 0xF && _desktopPress && _dragNotified && (NativeMethods.GetAsyncKeyState(1) & 0x8000) != 0)
         {
             // Escape/right-button cancellation can finish OLE while the physical left button is still held.
-            _desktopPress = false;
-            Pointer?.Invoke(new(ExplorerPointerPhase.Cancelled, default, false, false));
+            CancelPress();
         }
         Changed?.Invoke();
     }
@@ -223,6 +257,7 @@ internal sealed class DesktopIconEvents : IDisposable
     }
     public void Dispose()
     {
+        CancelPress();
         foreach (var notification in _shellNotifications)
         {
             SHChangeNotifyDeregister(notification.Registration);

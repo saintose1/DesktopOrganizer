@@ -38,7 +38,8 @@ public sealed partial class DesktopIconCoordinator
                 if (Busy() || _revision != revision || _explorerGesture.Sequence != sequence) return Task.FromResult(false);
                 return Task.FromResult(SameState(source, changed) || _commit(changed));
             }, _shutdown.Token, prepare: basis => PrepareRecovery(IconPlacement.ReturnPositions(changed), basis),
-                applied: MarkApplied, finalize: verified => CompleteRecovery(IconPlacement.ReturnPositions(changed), verified));
+                applied: MarkApplied, finalize: verified => CompleteRecovery(IconPlacement.ReturnPositions(changed), verified),
+                canRollback: () => CanRollback(sequence, revision));
             ApplySnapshot(positioned);
             _logger.LogInformation("Auto-sort placed {Count} new desktop items into groups", newcomers.Length);
         }

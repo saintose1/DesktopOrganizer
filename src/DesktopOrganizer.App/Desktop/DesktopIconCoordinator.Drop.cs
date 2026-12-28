@@ -128,7 +128,9 @@ public sealed partial class DesktopIconCoordinator
                         throw new InvalidOperationException("Drop changed before recovery was armed.");
                     recovery = IconPlacement.ReturnPositions(changed);
                     PrepareRecovery(recovery, basis);
-                }, MarkApplied, verified => CompleteRecovery(recovery, verified, released: drop.DraggedIds));
+                }, MarkApplied, verified => CompleteRecovery(recovery, verified, released: drop.DraggedIds),
+                () => CanRollback(sequence, revision));
+            if (_disposed || IsStopping || _explorerGesture.Sequence != sequence) return;
             ApplySnapshot(positioned);
             var counters = (_icons as IDesktopPositionDiagnostics)?.PositionCounters ?? default;
             var target = scales is null ? null : FenceIconLayout.DropTarget(changed, drop.Point, f => scales[f.Id]);
@@ -136,7 +138,7 @@ public sealed partial class DesktopIconCoordinator
                 drop.DraggedIds.Count, IdentityHash(drop.DraggedItemId), target?.Id,
                 changed.SelectMany(f => f.Icons).Count(i => drop.DraggedIds.Contains(i.StableId, FenceIconLayout.IdentityComparer)),
                 targets.Count, restoredParking, counters.Batches - beforeCounters.Batches, counters.RedrawCompletions - beforeCounters.RedrawCompletions, _host.RepaintCount - beforePaints);
-            if (_explorerGesture.Sequence == sequence) CompleteGesture();
+            CompleteGesture(sequence);
             // Hide newly parked items right away: continuous drags leave no idle observation to do it.
             await SettleConcealmentAsync();
         }

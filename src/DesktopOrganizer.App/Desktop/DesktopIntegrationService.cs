@@ -145,7 +145,11 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         StateChangeRequested?.Invoke(this, request);
         return request.Accepted;
     }
-    private void OnTick(object? sender, EventArgs args) { if (!_host.HasActiveInteraction && !_host.HasExplorerGesture && !_host.IsExplorerDragging) Reconcile(); }
+    private void OnTick(object? sender, EventArgs args)
+    {
+        _host.CheckExplorerGesture();
+        if (!_host.HasActiveInteraction && !_host.HasExplorerGesture && !_host.IsExplorerDragging) Reconcile();
+    }
     private void OnPreferencesChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName == nameof(SettingsViewModel.AutoExpandOnHover)) RefreshHoverPointer();

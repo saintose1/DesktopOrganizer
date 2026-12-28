@@ -87,6 +87,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         _iconEvents.HoverCoalesceMs = pointer.OnDesktop ? 16 : 33;
         HoverPointerMoved.Invoke(pointer.Point, pointer.OnDesktop);
     }
+    public void CheckExplorerGesture() => _iconEvents.CheckGesture();
     public bool HasExplorerGesture => _iconEvents.GestureActive;
     public void SetSelectionReader(IDesktopSelectionReader? reader) => _iconEvents.SelectionReader = reader;
     public event Action<Fence>? CollapseRequested;
