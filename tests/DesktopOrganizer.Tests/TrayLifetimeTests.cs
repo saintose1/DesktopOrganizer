@@ -38,6 +38,30 @@ public sealed class TrayLifetimeTests
         await model.ExitAsync(); Assert.Equal(1, exits);
     }
     [Fact]
+    public async Task PreparationBlocksActivationAndFailureReopensAfterLeavingPreparation()
+    {
+        var pending = new TaskCompletionSource();
+        var opened = 0;
+        TrayLifetimeViewModel? model = null;
+        model = new(() => { Assert.True(model!.CanOpen); opened++; }, () => Assert.Fail(), () => pending.Task,
+            () => Assert.Fail(), _ => Assert.False(model!.IsPreparingExit));
+        var exit = model.ExitAsync();
+        model.Open();
+        Assert.False(model.RequestWindowClose());
+        Assert.Equal(0, opened);
+        pending.SetException(new IOException());
+        await exit;
+        Assert.Equal(1, opened);
+    }
+
+    [Fact]
+    public void TrayRetryHasABoundedDelay()
+    {
+        Assert.Equal([1, 2, 4, 8, 16, 32, 32, 32],
+            Enumerable.Range(1, 8).Select(App.Desktop.TrayApplicationService.RetrySeconds));
+    }
+
+    [Fact]
     public void WindowsSessionExitBypassesHide()
     {
         var hides = 0;

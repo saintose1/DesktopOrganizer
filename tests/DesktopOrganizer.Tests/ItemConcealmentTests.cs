@@ -130,7 +130,7 @@ public sealed class ItemConcealmentTests
             System.Text.Json.JsonSerializer.Serialize(new[] { legacy }));
         using var service = Service(root);
         await service.ConcealAsync([current], TestContext.Current.CancellationToken);
-        var result = await service.RestoreForLogoffAsync();
+        var result = await service.RestoreForLogoffAsync(TestContext.Current.CancellationToken);
         Assert.Equal(1, result.Restored);
         Assert.Equal([legacy], result.Failed);
         Assert.True(File.GetAttributes(legacy).HasFlag(FileAttributes.Hidden));

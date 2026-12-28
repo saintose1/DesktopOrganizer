@@ -22,6 +22,9 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
     private readonly string _className = "DesktopOrganizer.Tray." + Guid.NewGuid().ToString("N");
     public event Action? OpenRequested;
     public event Action? ExitRequested;
+    public event Action? RestoreRequested;
+    public event Action? RegistrationChanged;
+    public bool Registered { get; private set; }
 
     public void Start()
     {
@@ -45,9 +48,25 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
             _className, "DesktopOrganizer tray", 0x80000000, 0, 0, 0, 0, 0, 0, wc.Instance, 0);
         if (_window == 0) { Dispose(); throw new Win32Exception(Marshal.GetLastWin32Error()); }
         Owners.Add(_window, this);
-        _taskbarCreated = TrayNative.RegisterWindowMessage("TaskbarCreated");
-        try { AddIcon(); }
-        catch { Dispose(); throw; }
+        RefreshRegistration();
+    }
+
+    public void RefreshRegistration()
+    {
+        if (_window == 0) return;
+        if (_taskbarCreated == 0) _taskbarCreated = TrayNative.RegisterWindowMessage("TaskbarCreated");
+        try
+        {
+            if (_taskbarCreated == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            AddIcon();
+            Registered = true;
+        }
+        catch (Win32Exception error)
+        {
+            Registered = false;
+            _logger.LogWarning(error, "Tray registration deferred");
+        }
+        RegistrationChanged?.Invoke();
     }
 
     private TrayNative.IconData Data() => new()
@@ -60,7 +79,7 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
     private void AddIcon()
     {
         var data = Data();
-        if (!TrayNative.ShellNotifyIcon(0, ref data)) throw new Win32Exception(Texts.T("Не удалось добавить значок DesktopOrganizer в трей."));
+        if (!TrayNative.ShellNotifyIcon(0, ref data) && !TrayNative.ShellNotifyIcon(1, ref data)) throw new Win32Exception(Texts.T("Не удалось добавить значок DesktopOrganizer в трей."));
         if (!TrayNative.ShellNotifyIcon(4, ref data))
         {
             TrayNative.ShellNotifyIcon(2, ref data);
@@ -73,11 +92,12 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
         if (!Owners.TryGetValue(window, out var owner)) return NativeMethods.DefWindowProc(window, message, wParam, lParam);
         try
         {
-            if (message == owner._taskbarCreated) { owner.AddIcon(); return 0; }
+            if (message != 0 && message == owner._taskbarCreated) { owner.RefreshRegistration(); return 0; }
             if (message == 0x111)
             {
                 if (((long)wParam & 0xffff) == 1) owner.OpenRequested?.Invoke();
                 else if (((long)wParam & 0xffff) == 2) owner.ExitRequested?.Invoke();
+                else if (((long)wParam & 0xffff) == 3) owner.RestoreRequested?.Invoke();
                 return 0;
             }
             if (message == Callback)
@@ -99,6 +119,7 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
         try
         {
             if (!TrayNative.AppendMenu(menu, 0, 1, Texts.T("Открыть DesktopOrganizer")) ||
+                !TrayNative.AppendMenu(menu, 0, 3, Texts.T("Отменить быстрое скрытие")) ||
                 !TrayNative.AppendMenu(menu, 0, 2, Texts.T("Выход"))) throw new Win32Exception(Marshal.GetLastWin32Error());
             NativeMethods.GetCursorPos(out var point);
             NativeMethods.SetForegroundWindow(_window);
@@ -106,10 +127,11 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
             NativeMethods.PostMessage(_window, 0, 0, 0);
         }
         finally { TrayNative.DestroyMenu(menu); }
-        if (selected is 1 or 2) NativeMethods.PostMessage(_window, 0x111, (nint)selected, 0);
+        if (selected is 1 or 2 or 3) NativeMethods.PostMessage(_window, 0x111, (nint)selected, 0);
     }
     public void Dispose()
     {
+        Registered = false;
         if (_window != 0)
         {
             var data = Data(); TrayNative.ShellNotifyIcon(2, ref data);

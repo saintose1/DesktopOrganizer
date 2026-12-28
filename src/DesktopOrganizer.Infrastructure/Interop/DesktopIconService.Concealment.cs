@@ -114,13 +114,14 @@ public sealed partial class DesktopIconService
             return true;
         });
 
-    public Task<HiddenItemsRecoveryResult> RestoreForLogoffAsync() => _worker.Run(() =>
+    public Task<HiddenItemsRecoveryResult> RestoreForLogoffAsync() => RestoreForLogoffAsync(default);
+    internal Task<HiddenItemsRecoveryResult> RestoreForLogoffAsync(CancellationToken token) => _worker.Run(() =>
     {
         if (_concealmentPath is null) return new HiddenItemsRecoveryResult(0, 0, []);
         var result = HiddenItemsRecovery.RestoreAll(Path.GetDirectoryName(_concealmentPath)!, !FileSystemOnly);
         LoadConcealment();
         return result;
-    });
+    }, token);
 
     private const FileAttributes CloudAttributes = (FileAttributes)0x005C0000 | FileAttributes.Offline;
     internal static bool IsCloudSyncedPath(string path, FileAttributes attributes, IReadOnlyList<string> cloudRoots)

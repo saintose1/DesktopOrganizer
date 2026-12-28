@@ -54,7 +54,11 @@ internal sealed class ExplorerIconLayer : IDisposable
         catch
         {
             // A failed lease must restore original properties before the next retry.
-            if (_discovery.Validate(_handles)) Restore(_original);
+            if (!TargetGone(_handles.IconList, _handles.ProcessId))
+        {
+            if (!_discovery.Validate(_handles)) { _logger.LogWarning("Presentation recovery deferred"); return; }
+            Restore(_original);
+        }
             _fenceCompositionEnabled = false;
             throw;
         }
@@ -105,9 +109,17 @@ internal sealed class ExplorerIconLayer : IDisposable
     {
         if (_recoveryPath is null || !File.Exists(_recoveryPath)) return;
         var state = JsonSerializer.Deserialize<State>(File.ReadAllText(_recoveryPath)) ?? throw new InvalidDataException("Invalid desktop presentation recovery file.");
-        if (state.Window == (long)_handles.IconList && state.ExplorerPid == _handles.ProcessId && _discovery.Validate(_handles)) Restore(state);
+        if (!TargetGone((nint)state.Window, state.ExplorerPid))
+        {
+            if (state.Window != (long)_handles.IconList || state.ExplorerPid != _handles.ProcessId || !_discovery.Validate(_handles))
+                throw new InvalidOperationException("Original Explorer view not yet available. Recovery retained.");
+            Restore(state);
+        }
         File.Delete(_recoveryPath);
     }
+    internal static bool TargetGone(nint window, uint pid) =>
+        !NativeMethods.IsWindow(window) || (NativeMethods.ProcessOf(window) is var current && current != 0 && current != pid);
+
     private void Restore(State state, bool parentRepaint = true)
     {
         var list = _handles.IconList;
@@ -139,6 +151,10 @@ internal sealed class ExplorerIconLayer : IDisposable
             if (Marshal.GetLastPInvokeError() != 0) throw new Win32Exception(Marshal.GetLastWin32Error());
             changed = true;
         }
+        if (((uint)Scalar(list, 0x1037, 0, 0) & Mask) != (listStyles & Mask) ||
+            (uint)Scalar(list, 0x1000, 0, 0) != background || (uint)Scalar(list, 0x1025, 0, 0) != textBackground ||
+            ((uint)NativeMethods.GetWindowStyle(list, -20) & NativeMethods.Layered) != (originalExtended & NativeMethods.Layered))
+            throw new InvalidOperationException("Explorer rejected property recovery. Journal retained.");
         return changed;
     }
     // No remote pointers are accepted here. Pointer-bearing reads are synchronous on the Shell STA.

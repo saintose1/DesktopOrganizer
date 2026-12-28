@@ -29,8 +29,16 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private bool HoverBusy => _phase != PresentationPhase.Idle ||
         !_interactionAllowed || _host.HasActiveInteraction || _host.HasExplorerGesture || _host.IsLeftButtonDown ||
         _host.IsExplorerDragging || _icons is { ExplorerPhase: not ExplorerGesturePhase.Idle };
-    private Fence DisplayFence(Fence fence) => fence.IsCollapsed && _hoverStates.TryGetValue(fence.Id, out var hover) && hover.Expanded
-        ? fence.ToggleCollapsed() : fence;
+    private Fence DisplayFence(Fence fence)
+    {
+        if (fence.IsCollapsed && _hoverStates.TryGetValue(fence.Id, out var hover) && hover.Expanded) fence = fence.ToggleCollapsed();
+        if (_host.ShellHookAttached || fence.Icons.IsEmpty || _host.Handles is null) return fence;
+        var scale = _host.GetScale(fence);
+        var metrics = _icons?.Metrics ?? IconGridMetrics.Default;
+        var width = Math.Max(fence.Width, FenceIconLayout.MinimumWidth(metrics, scale));
+        var height = Math.Max(fence.Height, FenceIconLayout.RequiredHeight(width, fence.Icons.Length, metrics, scale));
+        return width == fence.Width && height == fence.Height ? fence : fence.WithBounds(fence.X, fence.Y, width, height);
+    }
     private Fence ManualFence(Fence fence) => _indices.TryGetValue(fence.Id, out var index) && fence.IsCollapsed != _fences[index].IsCollapsed
         ? fence.ToggleCollapsed() : fence;
     private Fence[] DisplayFences() => _fences.Select(DisplayFence).ToArray();
@@ -93,7 +101,15 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         _host.FenceContextActionRequested += OnFenceContextAction;
         _host.EnvironmentChanged += OnHostEnvironmentChanged;
     }
-    private void OnHostEnvironmentChanged() => _surfacesDirty = true;
+    private void OnHostEnvironmentChanged()
+    {
+        _surfacesDirty = true;
+        if (!_disposed && _host.Handles is not null) _icons?.SetFences(DisplayFences());
+    }
+    internal void RestoreVisibility()
+    {
+        if (!_disposed) _host.SetQuickHide(false);
+    }
     private void OnQuickHideRequested()
     {
         if (_disposed || _phase != PresentationPhase.Idle || !_interactionAllowed || !_host.ShellHookAttached) return;
@@ -101,14 +117,14 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     }
     private void OnFenceWheelScrolled(Guid fenceId, int delta)
     {
-        if (_disposed || _phase != PresentationPhase.Idle || _icons is null || !_indices.TryGetValue(fenceId, out var index)) return;
+        if (_disposed || !_interactionAllowed || _phase != PresentationPhase.Idle || _icons is null || !_indices.TryGetValue(fenceId, out var index)) return;
         var fence = DisplayFence(_fences[index]);
         var scale = _rendered.TryGetValue(fenceId, out var state) ? state.Scale : _host.GetScale(fence);
         _icons.ScrollFence(fenceId, delta, () => RenderFence(fence, _host.GetArea(), scale, live: true));
     }
     private void OnFenceContextAction(Guid fenceId, FenceContextAction action)
     {
-        if (_disposed || !_indices.TryGetValue(fenceId, out var index)) return;
+        if (_disposed || !_interactionAllowed || !_indices.TryGetValue(fenceId, out var index)) return;
         var fence = DisplayFence(_fences[index]);
         switch (action)
         {
@@ -642,13 +658,17 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         }
         catch { SetInteractionEnabled(wasAllowed); throw; }
     }
-    /// <summary>Best-effort synchronous cleanup for Windows logoff/shutdown, without blocking on the WPF dispatcher.</summary>
     public void RestoreForSessionEnding()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        RestoreForSessionEnding(deadline.Token);
+    }
+    internal void RestoreForSessionEnding(CancellationToken deadline)
     {
         if (_disposed) return;
         _host.SetQuickHide(false);
         _interactionAllowed = false; _host.InteractionEnabled = false;
         _timer.Stop(); _inputTimer.Stop(); _hoverTimer.Stop();
-        _icons?.RestoreForSessionEnding();
+        _icons?.RestoreForSessionEnding(deadline);
     }
 }

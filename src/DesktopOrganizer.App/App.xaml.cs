@@ -24,7 +24,7 @@ public partial class App : Application
     private ILogger<App>? _logger;
     private string? _dataDirectory;
     private Mutex? _instanceMutex, _desktopLease;
-    private bool _ownsMutex;
+    private bool _ownsMutex, _sessionEnding;
     private ProgramSearchWindow? _searchWindow;
 
     protected override async void OnStartup(StartupEventArgs e)
@@ -111,10 +111,10 @@ public partial class App : Application
             var desktop = _host.Services.GetRequiredService<DesktopIntegrationService>();
             var vm = _host.Services.GetRequiredService<MainWindowViewModel>();
             var programSearch = _host.Services.GetRequiredService<ProgramShortcutSearch>();
-            desktop.SearchRequested += anchor => Dispatcher.BeginInvoke(new Action(() => ShowProgramSearch(programSearch, anchor)));
-            desktop.ConfigureFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => { vm.SelectFenceForConfiguration(id); tray.ShowWindow(); }));
-            desktop.CreateFenceRequested += () => Dispatcher.BeginInvoke(new Action(() => vm.CreateFenceFromDesktop()));
-            desktop.DeleteFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => vm.DeleteFenceById(id)));
+            desktop.SearchRequested += anchor => Dispatcher.BeginInvoke(new Action(() => { if (tray.CanOpen) ShowProgramSearch(programSearch, anchor); }));
+            desktop.ConfigureFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => { if (!tray.CanOpen) return; vm.SelectFenceForConfiguration(id); tray.ShowWindow(); }));
+            desktop.CreateFenceRequested += () => Dispatcher.BeginInvoke(new Action(() => { if (tray.CanOpen) vm.CreateFenceFromDesktop(); }));
+            desktop.DeleteFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => { if (tray.CanOpen) vm.DeleteFenceById(id); }));
             desktop.Start();
             if (startInTray)
             {
@@ -181,10 +181,10 @@ public partial class App : Application
         try
         {
             _logger?.LogInformation("DesktopOrganizer shutting down");
-            _host?.Services.GetService<MainWindowViewModel>()?.FlushAppearanceChanges();
+            if (!_sessionEnding) _host?.Services.GetService<MainWindowViewModel>()?.FlushAppearanceChanges();
             _host?.Services.GetService<TrayApplicationService>()?.Dispose();
             _host?.Services.GetService<DesktopIntegrationService>()?.Dispose();
-            _host?.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            if (!_sessionEnding) _host?.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         }
         catch (Exception exception)
         {
@@ -206,23 +206,15 @@ public partial class App : Application
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
     {
+        base.OnSessionEnding(e);
+        if (e.Cancel || _sessionEnding || _dataDirectory is null) return;
+        _sessionEnding = true;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         try
         {
             _host?.Services.GetService<TrayApplicationService>()?.AllowSessionExit();
-            _host?.Services.GetService<DesktopIntegrationService>()?.RestoreForSessionEnding();
-            if (_dataDirectory is not null && _host?.Services.GetService<IDesktopIconService>() is DesktopIconService icons)
-            {
-                var recovery = icons.RestoreForLogoffAsync();
-                if (!recovery.Wait(TimeSpan.FromMilliseconds(1200)))
-                {
-                    _logger?.LogWarning("Hidden recovery still pending at logoff");
-                }
-                else if (recovery.Result is { } result && (result.Restored != 0 || result.Failed.Count != 0))
-                    _logger?.LogInformation("Session ending restored hidden items: Restored={Restored}; Missing={Missing}; Failed={Failed}",
-                        result.Restored, result.Missing, result.Failed.Count);
-            }
+            _host?.Services.GetService<DesktopIntegrationService>()?.RestoreForSessionEnding(deadline.Token);
         }
-        catch (Exception exception) { _logger?.LogError(exception, "Session ending cleanup failed"); }
-        base.OnSessionEnding(e);
+        catch (Exception exception) { _logger?.LogError(exception, "Session cleanup incomplete. Recovery retained"); }
     }
 }

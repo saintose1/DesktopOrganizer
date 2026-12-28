@@ -5,11 +5,12 @@ public sealed class TrayLifetimeViewModel(Action show, Action hide, Func<Task> p
 {
     public bool IsExiting { get; private set; }
     public bool IsPreparingExit { get; private set; }
-    public void Open() { if (!IsExiting) show(); }
+    public bool CanOpen => !IsExiting && !IsPreparingExit;
+    public void Open() { if (CanOpen) show(); }
     public bool RequestWindowClose()
     {
         if (IsExiting) return true;
-        hide();
+        if (!IsPreparingExit) hide();
         return false;
     }
     public async Task ExitAsync()
@@ -22,7 +23,7 @@ public sealed class TrayLifetimeViewModel(Action show, Action hide, Func<Task> p
             IsExiting = true;
             shutdown();
         }
-        catch (Exception error) { show(); reportError(error); }
+        catch (Exception error) { IsPreparingExit = false; Open(); reportError(error); }
         finally { IsPreparingExit = false; }
     }
     // Windows session termination must bypass hide-on-close, even before tray startup.

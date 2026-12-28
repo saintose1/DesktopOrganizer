@@ -95,7 +95,7 @@ internal sealed class NativeStaWorker : IDisposable
         return completion.Task;
     }
 
-    private void Stop()
+    internal void Stop()
     {
         lock (_gate)
         {

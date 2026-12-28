@@ -10,6 +10,22 @@ namespace DesktopOrganizer.Tests;
 public sealed class ExplorerObservationTests
 {
     [Fact]
+    public void SameCountReplacementCannotReuseOldRulesOrAReadStartedBeforeInvalidation()
+    {
+        using var host = new Win32DesktopHost(new(NullLogger<DesktopDiscovery>.Instance), NullLogger<Win32DesktopHost>.Instance) { Offline = true };
+        var old = new DesktopIcon(0, "A", "A", default, default, default);
+        var generation = host.InventoryGeneration;
+        Assert.True(host.AcceptInventory(generation, FenceIconLayout.Match([old])));
+        host.InvalidateInventory();
+        Assert.False(host.Verified(old));
+        Assert.False(host.AcceptInventory(generation, FenceIconLayout.Match([old])));
+        Assert.True(host.AcceptInventory(host.InventoryGeneration, FenceIconLayout.Match([old with { Index = 1 }])));
+        Assert.False(host.Verified(old));
+        Assert.False(host.Verified(old with { Index = 1, StableId = "B" }));
+        Assert.True(host.Verified(old with { Index = 1 }));
+    }
+
+    [Fact]
     public async Task PressCancelsIdleReadWithoutConsumingTheNewGesture()
     {
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

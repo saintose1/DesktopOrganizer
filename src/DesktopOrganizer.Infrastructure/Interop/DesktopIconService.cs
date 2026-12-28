@@ -42,6 +42,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             _session?.Dispose(); _session = null;
         });
     }
+    internal DesktopHandles? LastInventoryView { get; private set; }
     public Task<DesktopIconSnapshot> ReadAsync(CancellationToken cancellationToken = default) => _worker.Run(() =>
     {
         try
@@ -54,6 +55,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                 _bindingFailures = 0;
             }
             var result = session.Read(cancellationToken);
+            LastInventoryView = session.Handles;
             if (session.BindingError is { } hr) TrackFailure(hr);
             else _bindingFailures = 0;
             if (result.Error != _lastError)
@@ -214,6 +216,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         _bindingFailures = 0; _rebind = false;
         return _session;
     }
+    internal void StopForLogoff() { _disposed = true; _worker.Stop(); }
     public void Dispose() { if (_disposed) return; _disposed = true; _worker.Dispose(); }
 
     private sealed class Session : IDisposable
@@ -468,6 +471,8 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                     }
                     finally { if (pidl != 0) Marshal.FreeCoTaskMem(pidl); }
                 }
+                if (failed == 0 && !SameIndices(icons, cancellationToken))
+                { failed++; firstFailure = "Explorer reordered items during enumeration."; }
                 Marshal.ThrowExceptionForHR(_shell.View.ItemCount(2, out var finalShellCount));
                 var finalCount = (int)SendMessage(Handles.IconList, 0x1004, 0, 0);
                 var finalOrigin = new NativeMethods.Point();
@@ -523,6 +528,22 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             // Position prepares PIDLs/grid before the short false -> bulk -> true lease.
             Position(targets, cancellationToken, deferRedraw: true);
         }
+        private bool SameIndices(IReadOnlyList<DesktopIcon> icons, CancellationToken token)
+        {
+            foreach (var icon in icons)
+            {
+                token.ThrowIfCancellationRequested();
+                nint pidl = 0;
+                try
+                {
+                    Marshal.ThrowExceptionForHR(_shell.View.Item(icon.Index, out pidl));
+                    if (!FenceIconLayout.IdentityComparer.Equals(icon.StableId, ShellFolderView.Name(pidl, 0x80028000))) return false;
+                }
+                finally { if (pidl != 0) Marshal.FreeCoTaskMem(pidl); }
+            }
+            return true;
+        }
+
         private DesktopIconSnapshot ReadDropPositions(CancellationToken cancellationToken, IReadOnlySet<string>? positionScope)
         {
             _trace?.Mark("Drop.positions.begin");
@@ -560,7 +581,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                     icons[i] = old with { ViewPosition = new(point.X, point.Y), Position = screen,
                         Bounds = old.Bounds with { X = old.Bounds.X + screen.X - old.Position.X, Y = old.Bounds.Y + screen.Y - old.Position.Y } };
                 }
-                if (!SameInventory() || coordinates != Coordinates() || NativeMethods.GetDpiForWindow(Handles.IconList) != _completeDpi)
+                if (!SameInventory() || !SameIndices(cached.Icons, cancellationToken) || coordinates != Coordinates() || NativeMethods.GetDpiForWindow(Handles.IconList) != _completeDpi)
                     return Read(cancellationToken);
                 var arrange = _shell.View.GetAutoArrange(); Marshal.ThrowExceptionForHR(arrange);
                 if (arrange != 1) return Read(cancellationToken);

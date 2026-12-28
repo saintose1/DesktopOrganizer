@@ -16,7 +16,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
 {
     private const string ClassName = "DesktopOrganizer.FenceSurface", BackgroundClass = "DesktopOrganizer.FenceBackground", MenuOwnerClass = "DesktopOrganizer.MenuOwner";
     private static readonly NativeMethods.WindowProc Procedure = WindowProcedure;
-    private static bool _registered;
+    private static readonly HashSet<string> RegisteredClasses = [];
     private nint _menuOwner;
     private readonly Dictionary<Guid, NativeFenceSurface> _windows = [];
     private readonly ILogger<Win32DesktopHost> _logger = logger;
@@ -29,7 +29,37 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     private readonly Guid[] _hookFenceIds = new Guid[ShellHookBridge.MaxFences];
     private int _hookFenceCount;
     private bool _shellHookEventsWired;
-    public bool ShellHookAttached => _shellHook.IsAttached;
+    private bool _attached;
+    private IReadOnlyDictionary<string, DesktopIcon>? _verified;
+    internal long InventoryGeneration { get; private set; }
+    internal long ExplorerGeneration { get; private set; }
+    public bool ShellHookAttached => _attached && _shellHook.IsAttached;
+    internal bool InventoryValid => _verified != null;
+    internal void InvalidateInventory()
+    {
+        ++InventoryGeneration;
+        _verified = null;
+        _hookFenceCount = 0;
+        _shellHook.UpdateState([], [], repaint: true);
+    }
+    internal bool AcceptInventory(long generation, IReadOnlyDictionary<string, DesktopIcon> icons)
+    {
+        if (generation != InventoryGeneration) return false;
+        _verified = icons;
+        return true;
+    }
+    internal bool Verified(DesktopIcon icon) => _verified is not null &&
+        _verified.TryGetValue(icon.StableId, out var known) && known.Index == icon.Index;
+
+    private void OnDetached()
+    {
+        if (!_attached || _shellHook.IsAttached) return;
+        _attached = false;
+        ++ExplorerGeneration;
+        InvalidateInventory();
+        SetQuickHide(false);
+        EnvironmentChanged?.Invoke();
+    }
     public bool QuickHideActive { get; private set; }
     public event Action? QuickHideRequested;
     public event Action<Guid, int>? FenceWheelScrolled;
@@ -182,20 +212,41 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         foreach (var surface in _windows.Values) if (!OwnWindow(surface.Frame) || !OwnWindow(surface.Background)) { lost = true; break; }
         var found = Handles is not null && !lost && discovery.Validate(Handles) ? Handles : discovery.Find();
         var handlesChanged = found != Handles || lost;
-        if (handlesChanged) { Clear(); _shellHook.Detach(); _iconLayer?.Dispose(); _iconLayer = null; Handles = found; }
-        if (Handles is null) { _iconEvents.Connect(null); return false; }
+        if (handlesChanged)
+        {
+            ++ExplorerGeneration;
+            _attached = false;
+            InvalidateInventory();
+            SetQuickHide(false);
+            Clear(); _shellHook.Detach(); _iconLayer?.Dispose(); _iconLayer = null; Handles = found;
+        }
+        if (Handles is null)
+        {
+            _iconEvents.Connect(null);
+            if (handlesChanged) EnvironmentChanged?.Invoke();
+            return false;
+        }
+        OnDetached();
         if (!_shellHookEventsWired)
         {
             _shellHookEventsWired = true;
             _shellHook.IsBackground = IsQuickHideBackground;
             _shellHook.QuickHideRequested += () => QuickHideRequested?.Invoke();
             _shellHook.FenceWheelScrolled += OnShellHookWheel;
+            _shellHook.Detached += OnDetached;
+            _iconEvents.InventoryChanged += InvalidateInventory;
         }
         var hookReattached = false;
         if (!_shellHook.IsAttachedTo(Handles))
         {
             if (QuickHideActive) SetQuickHide(false);
             hookReattached = _shellHook.TryAttach(Handles);
+            if (hookReattached)
+            {
+                _attached = true;
+                ++ExplorerGeneration;
+                InvalidateInventory();
+            }
         }
         _iconLayer ??= new ExplorerIconLayer(Handles, discovery, _logger, presentationRecoveryPath, _probeCompositionEnabled && _windows.Count != 0, Trace);
         _iconEvents.Changed -= OnIconsChanged;
@@ -375,7 +426,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     public void SyncShellHook(IReadOnlyList<Fence> fences, IReadOnlyDictionary<string, DesktopIcon> matched,
         (Guid Id, double Height)? animatedHeight = null, IReadOnlySet<Guid>? scrollableFences = null, bool repaint = false)
     {
-        if (!_shellHook.IsAttached || Handles is null) return;
+        if (!ShellHookAttached || Handles is null || _verified is null) return;
         var count = Math.Min(fences.Count, ShellHookBridge.MaxFences);
         Span<FenceClipDescriptor> descriptors = stackalloc FenceClipDescriptor[count];
         Span<byte> rules = stackalloc byte[ShellHookBridge.MaxItems];
@@ -407,6 +458,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             foreach (var assigned in fence.Icons)
             {
                 if (!matched.TryGetValue(assigned.StableId, out var icon)) continue;
+                if (!Verified(icon)) { InvalidateInventory(); OnIconsChanged(); return; }
                 var idx = icon.Index;
                 if ((uint)idx >= ShellHookBridge.MaxItems) continue;
                 var itemRule = rule;
@@ -427,7 +479,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     }
     private void OnShellHookWheel(int fenceIndex, int delta)
     {
-        if (fenceIndex >= 0 && fenceIndex < _hookFenceCount)
+        if (ShellHookAttached && _verified != null && fenceIndex >= 0 && fenceIndex < _hookFenceCount)
             FenceWheelScrolled?.Invoke(_hookFenceIds[fenceIndex], delta);
     }
     internal void ShowFenceContextMenu(Fence fence, NativeMethods.Point pointer)
@@ -590,6 +642,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     private void OnIconRemoved(string identity) => IconRemoved?.Invoke(identity);
     public void Dispose()
     {
+        _shellHook.Detached -= OnDetached;
         _shellHook.Dispose(); _iconEvents.Dispose(); Clear(); _iconLayer?.Dispose(); _iconLayer = null; Handles = null;
         if (_menuOwner != 0)
         {
@@ -623,13 +676,14 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     private static void Check(bool success) { if (!success) throw new Win32Exception(Marshal.GetLastWin32Error()); }
     private static void RegisterClass()
     {
-        if (_registered) return;
+        if (RegisteredClasses.Count == 3) return;
         foreach (var name in new[] { ClassName, BackgroundClass, MenuOwnerClass })
         {
+            if (RegisteredClasses.Contains(name)) continue;
             var definition = new NativeMethods.WindowClass { Size = (uint)Marshal.SizeOf<NativeMethods.WindowClass>(), Procedure = Procedure, Instance = NativeMethods.GetModuleHandle(null), ClassName = name };
             if (NativeMethods.RegisterClassEx(ref definition) == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            RegisteredClasses.Add(name);
         }
-        _registered = true;
     }
     private static nint WindowProcedure(nint window, uint message, nint wParam, nint lParam)
     {

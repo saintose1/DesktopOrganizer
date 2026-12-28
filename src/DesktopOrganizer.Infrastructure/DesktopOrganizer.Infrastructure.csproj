@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DesktopOrganizer.Tests" />
+    <InternalsVisibleTo Include="DesktopOrganizer.App" />
     <InternalsVisibleTo Include="DesktopOrganizer.Diagnostics" />
     <InternalsVisibleTo Include="DesktopOrganizer.Benchmarks" />
   </ItemGroup>

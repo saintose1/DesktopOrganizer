@@ -182,6 +182,17 @@ public sealed class ExplorerCompositionPropertiesTests
         });
     }
 
+    [Fact]
+    public void LiveOwnerIsNotAnExpiredJournalAndIgnoredColorWritesFailReadback()
+    {
+        WithOwnedWindow((window, _) =>
+        {
+            Assert.False(ExplorerIconLayer.TargetGone(window, (uint)Environment.ProcessId));
+            Assert.True(ExplorerIconLayer.TargetGone(window, (uint)Environment.ProcessId + 1));
+            Assert.Throws<InvalidOperationException>(() => ExplorerIconLayer.RestoreProperties(window, 0, 0, 123, 123));
+        }, ignoreColors: true);
+    }
+
     private readonly record struct ColorWrite(uint Message, uint Color, bool Layered, bool KeyConfigured, uint Key);
 
     private static void InstallLegacyKey(nint window)
@@ -192,7 +203,7 @@ public sealed class ExplorerCompositionPropertiesTests
         NativeMethods.SendMessage(window, 0x1026, 0, 0);
     }
 
-    private static void WithOwnedWindow(Action<nint, List<ColorWrite>> test)
+    private static void WithOwnedWindow(Action<nint, List<ColorWrite>> test, bool ignoreColors = false)
     {
         var writes = new List<ColorWrite>();
         uint background = uint.MaxValue, textBackground = uint.MaxValue, listStyles = 0;
@@ -202,7 +213,7 @@ public sealed class ExplorerCompositionPropertiesTests
             if (message == 0x1025) return (nint)textBackground;
             if (message == 0x1037) return (nint)listStyles;
             if (message == 0x1036) listStyles = (listStyles & ~(uint)wParam) | ((uint)lParam & (uint)wParam);
-            if (message is 0x1001 or 0x1026)
+            if (!ignoreColors && message is 0x1001 or 0x1026)
             {
                 var configured = NativeMethods.GetLayeredWindowAttributes(window, out var key, out _, out var flags);
                 writes.Add(new(message, unchecked((uint)(long)lParam),

@@ -67,6 +67,7 @@ internal sealed class DesktopIconEvents : IDisposable
     public int HoverCoalesceMs { get; set; } = 16;
     public bool GestureActive => _desktopPress;
     public event Action? Changed;
+    public event Action? InventoryChanged;
     public event Action<string, string>? Renamed;
     public event Action<string>? Removed;
     public event Action? StackingChanged;
@@ -198,6 +199,11 @@ internal sealed class DesktopIconEvents : IDisposable
         if (kind < 0x8000 && !(kind is 0xF or 0x9 && _dragNotified) &&
             window != handles.IconList && window != handles.DefView && window != handles.Progman && window != handles.WorkerW) return;
         // Subscribers enqueue work and do not make Shell/COM calls from the reentrant callback.
+        if (kind is 0x8000 or 0x8001 or 0x800C || kind == 0x8004 && objectId == -4)
+        {
+            InventoryChanged?.Invoke();
+            if (kind == 0x8004) Changed?.Invoke();
+        }
         // Pure Z-order reorder (e.g., Alt-Tab / focus change) only updates Fence stacking, never full icon enumeration.
         if (kind == 0x8004) { StackingChanged?.Invoke(); return; }
         if (kind == 0x8) return;
@@ -233,11 +239,12 @@ internal sealed class DesktopIconEvents : IDisposable
     }
     private void OnShellChanged(nint change, uint process)
     {
+        InventoryChanged?.Invoke();
         var token = SHChangeNotification_Lock(change, process, out var pidls, out var kind);
         string? before = null, after = null;
         try
         {
-            if (token == 0) return;
+            if (token == 0) { Changed?.Invoke(); return; }
             if (pidls != 0 && (kind & (0x1 | 0x4 | 0x10 | 0x20000)) != 0)
             {
                 var oldPidl = Marshal.ReadIntPtr(pidls); var newPidl = Marshal.ReadIntPtr(pidls, IntPtr.Size);

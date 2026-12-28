@@ -339,7 +339,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
             Instance = NativeMethods.GetModuleHandle(null),
             ClassName = _className
         };
-        _classAtom = NativeMethods.RegisterClassEx(ref wc);
+        if (_classAtom == 0) _classAtom = NativeMethods.RegisterClassEx(ref wc);
         if (_classAtom == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         _receiver = NativeMethods.CreateWindowEx(0, _className, "", 0, 0, 0, 0, 0, -3, 0, wc.Instance, 0); // HWND_MESSAGE
         if (_receiver == 0) throw new Win32Exception(Marshal.GetLastWin32Error());

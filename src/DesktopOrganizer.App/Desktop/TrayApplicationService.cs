@@ -22,10 +22,15 @@ public sealed class TrayApplicationService : IDisposable
     private readonly TrayLifetimeViewModel _lifetime;
     private readonly ILogger<TrayApplicationService> _logger;
     private MainWindow? _window;
-    private bool _releasing;
+    private bool _releasing, _started;
+    private readonly DispatcherTimer _retry = new();
+    private readonly DesktopIntegrationService _desktop;
+    private int _failures;
+    internal static int RetrySeconds(int failures) => 1 << Math.Clamp(failures - 1, 0, 5);
     public TrayApplicationService(Func<MainWindow> createWindow, MainWindowViewModel viewModel, WindowsTrayIcon tray,
         DesktopIntegrationService desktop, ILogger<TrayApplicationService> logger)
     {
+        _desktop = desktop;
         _createWindow = createWindow; _viewModel = viewModel; _tray = tray; _logger = logger;
         _lifetime = new(Show, Release, async () =>
         {
@@ -52,10 +57,33 @@ public sealed class TrayApplicationService : IDisposable
     }
     public void Start()
     {
-        _tray.Start(); // A usable tray icon is required before intercepting Close.
+        if (_started) return;
+        _started = true;
+        _retry.Tick += RetryRegistration;
+        _tray.RegistrationChanged += OnRegistrationChanged;
+        _tray.RestoreRequested += OnRestore;
         _tray.OpenRequested += OnOpen;
         _tray.ExitRequested += OnExit;
+        _tray.Start();
         if (_window is null) _viewModel.SetViewOpen(false);
+    }
+    private void OnRestore()
+    {
+        if (_lifetime.CanOpen) _desktop.RestoreVisibility();
+    }
+    private void RetryRegistration(object? sender, EventArgs e)
+    {
+        _retry.Stop();
+        if (_started) _tray.RefreshRegistration();
+    }
+    private void OnRegistrationChanged()
+    {
+        _retry.Stop();
+        if (_tray.Registered) { _failures = 0; return; }
+        _releasing = false;
+        _retry.Interval = TimeSpan.FromSeconds(RetrySeconds(++_failures));
+        _retry.Start();
+        if (_failures == 3) _lifetime.Open();
     }
     public void ShowWindow() => _lifetime.Open();
     private void Show()
@@ -83,6 +111,12 @@ public sealed class TrayApplicationService : IDisposable
     }
     private void OnClosing(object? sender, CancelEventArgs args)
     {
+        if (!_tray.Registered && !_lifetime.IsExiting)
+        {
+            args.Cancel = true;
+            if (_lifetime.CanOpen) OnExit();
+            return;
+        }
         if (_releasing) return;
         args.Cancel = !_lifetime.RequestWindowClose();
     }
@@ -101,14 +135,16 @@ public sealed class TrayApplicationService : IDisposable
     private void OnOpen() => _lifetime.Open();
     private void OnExit() => Application.Current.Dispatcher.BeginInvoke(DispatcherPriority.Normal,
         new Action(async () => await _lifetime.ExitAsync())); // Finish native menu callback before destroying its owner.
-    public void AllowSessionExit()
-    {
-        _viewModel.FlushAppearanceChanges();
-        _lifetime.AllowSessionExit();
-    }
+    internal bool CanOpen => _lifetime.CanOpen;
+    public void AllowSessionExit() => _lifetime.AllowSessionExit();
     public void Dispose()
     {
         if (_window is not null) { _window.Closing -= OnClosing; _window.Closed -= OnClosed; }
+        _started = false;
+        _retry.Stop();
+        _retry.Tick -= RetryRegistration;
+        _tray.RegistrationChanged -= OnRegistrationChanged;
+        _tray.RestoreRequested -= OnRestore;
         _tray.OpenRequested -= OnOpen; _tray.ExitRequested -= OnExit;
         _tray.Dispose();
     }

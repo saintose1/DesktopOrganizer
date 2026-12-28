@@ -7,6 +7,10 @@
 desktop icons into translucent panels that collapse, expand on hover, snap to screen edges and to each
 other, and automatically collect new files by name rules (`*.png; *.lnk; Steam*`). Icons stay real
 Explorer items — clicks, double-clicks, drag and drop work natively; the optional native ShellHook runs inside Explorer, without a desktop overlay.
+
+Use **Undo Quick-Hide** in the tray to recover visibility. If Explorer restarts, the tray retries registration and the settings window opens after repeated failures.
+
+Команда **Отменить быстрое скрытие** в трее возвращает видимость. После перезапуска Explorer приложение повторяет регистрацию трея. При нескольких сбоях откроется окно настроек.
 The interface is available in English and Russian (Settings → Language).
 
 - **Install:** download `DesktopOrganizer-<version>-setup.exe` (per-user, no admin rights) or the portable
