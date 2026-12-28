@@ -5,6 +5,23 @@ namespace DesktopOrganizer.Tests;
 
 public sealed class FenceSurfaceLayoutTests
 {
+    [Theory]
+    [InlineData(1, 12)]
+    [InlineData(1.5, 14)]
+    [InlineData(2, 60)]
+    public void ThumbStaysInsideFrameEvenOnAShortTrack(double scale, int track)
+    {
+        var border = (int)Math.Ceiling(FenceInteractionGeometry.Border * scale);
+        var radius = (int)(15 * scale);
+        var height = 60 + (int)(4 * scale) + track + radius;
+        var box = Infrastructure.Interop.NativeFenceSurface.ThumbBounds(250, height, 60, border, radius, scale, new(0.88, 0.12));
+        Assert.True(box.HasValue);
+        Assert.InRange(box.Value.Left, 250 - border, 249);
+        Assert.InRange(box.Value.Right, box.Value.Left + 1, 250);
+        Assert.Equal(height - radius, box.Value.Bottom);
+        Assert.InRange(box.Value.Top, height - radius - track, box.Value.Bottom - 1);
+    }
+
     private static Fence Fence(double x, double y, double width, double height) => new(Guid.NewGuid(), "Test", x, y, width, height);
     [Fact]
     public void PreservesVisibleFenceCoordinatesAndDimensions()

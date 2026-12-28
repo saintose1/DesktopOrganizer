@@ -53,6 +53,7 @@ public sealed partial class DesktopIconCoordinator
         private readonly DesktopIconTarget[] _group, _final;
         private readonly List<DesktopIconTarget> _changed;
         private bool _disposed, _parkingFinished;
+        private readonly long _generation;
         public int BulkUpdates { get; private set; }
         public int Redraws { get; private set; }
         public double PositionMilliseconds { get; private set; }
@@ -62,7 +63,7 @@ public sealed partial class DesktopIconCoordinator
         public double IconCommitProgress { get; private set; }
         internal AnimatedTransition(DesktopIconCoordinator owner, Guid fenceId, IReadOnlyList<Fence> proposed, FenceIconAnimationPlan plan, IDesktopIconAnimationSession shell)
         {
-            _owner = owner; _fenceId = fenceId; _proposed = proposed; _plan = plan; _shell = shell;
+            _owner = owner; _generation = owner._host.ExplorerGeneration; _fenceId = fenceId; _proposed = proposed; _plan = plan; _shell = shell;
             _group = new DesktopIconTarget[plan.Count]; _final = new DesktopIconTarget[plan.FinalTargets.Count];
             plan.Fill(1, true, _final);
             _changed = new(plan.FinalTargets.Count);
@@ -70,6 +71,7 @@ public sealed partial class DesktopIconCoordinator
         public async Task PresentAsync(FenceAnimationFrame frame, DesktopBounds content, Action present)
         {
             ObjectDisposedException.ThrowIf(_disposed || _owner._disposed, this);
+            if (_owner._host.ExplorerGeneration != _generation) throw new OperationCanceledException("Explorer changed.");
             if (_parkingFinished) { present(); return; }
             var nativeClip = _owner._host.ShellHookAttached;
             _plan.Fill(frame.EasedProgress, false, _group, content, nativeClipping: nativeClip);
@@ -82,7 +84,7 @@ public sealed partial class DesktopIconCoordinator
             var changed = AnimationFrameBatch.Select(targets,
                 id => _owner._matched.TryGetValue(id, out var icon) ? icon.Position : null, completes, _changed);
             if (nativeClip)
-                _owner._host.SyncShellHook(_proposed, _owner._matched, animatedHeight: completes ? null : (_fenceId, frame.Height));
+                _owner.SyncShellHook(completes ? null : (_fenceId, frame.Height), proposed: _proposed);
             if (!changed && !completes) { present(); if (nativeClip) _owner._host.FlushDamage(); return; }
             if (changed) _owner._host.SetIconTargets(_changed);
             var started = Stopwatch.GetTimestamp();
@@ -90,7 +92,7 @@ public sealed partial class DesktopIconCoordinator
             {
                 var shellStarted = Stopwatch.GetTimestamp();
                 if (changed) { await _shell.PositionAsync(_changed, _owner._shutdown.Token); BulkUpdates++; }
-                if (_owner._disposed) throw new OperationCanceledException("Desktop icons are shutting down.");
+                if (_owner._disposed || _owner._host.ExplorerGeneration != _generation) throw new OperationCanceledException("Desktop icons are shutting down.");
                 foreach (var target in _changed)
                 {
                     if (!_owner._matched.TryGetValue(target.StableId, out var old)) continue;
@@ -99,7 +101,7 @@ public sealed partial class DesktopIconCoordinator
                 }
                 present();
                 if (nativeClip)
-                    _owner._host.SyncShellHook(_proposed, _owner._matched, animatedHeight: completes ? null : (_fenceId, frame.Height));
+                    _owner.SyncShellHook(completes ? null : (_fenceId, frame.Height), proposed: _proposed);
                 // Redraw was never disabled. Re-enabling it on every frame makes Explorer
                 // repaint twice (Shell completion + our damage). Finish the Shell session
                 // once on the final visible icon frame, before the collapsed header

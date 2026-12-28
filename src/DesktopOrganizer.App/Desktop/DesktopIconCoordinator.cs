@@ -443,13 +443,12 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         var next = FenceScrollGeometry.ApplyWheel(current, wheelDelta, fence, Metrics, scale);
         if (Math.Abs(next - current) < 0.5) return false;
         if (next <= 0.5) _scrollOffsets.Remove(fenceId); else _scrollOffsets[fenceId] = next;
-        var batch = new MoveBatch(fence.Icons.Length) { Present = present };
+        var batch = new MoveBatch(fence.Icons.Length) { Present = present, Preview = (fence, scale) };
         foreach (var assignment in fence.Icons)
         {
             if (!_matched.ContainsKey(assignment.StableId)) continue;
             batch.Add(new(assignment.StableId, IconPlacement.Normal(fence, assignment, next)));
         }
-        SyncShellHook();
         Enqueue(batch);
         return true;
     }
@@ -464,17 +463,10 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             if (clamped <= 0.5) _scrollOffsets.Remove(id); else _scrollOffsets[id] = clamped;
         }
     }
-    internal void SyncShellHook((Guid Id, double Height)? animatedHeight = null, bool repaint = false)
+    internal void SyncShellHook((Guid Id, double Height)? animatedHeight = null, bool repaint = false,
+        IReadOnlyList<Fence>? proposed = null, (Fence Fence, double Scale)? preview = null)
     {
-        if (!_host.ShellHookAttached) return;
-        HashSet<Guid>? scrollable = null;
-        foreach (var fence in _fences)
-        {
-            if (fence.IsCollapsed || fence.IsSearch || fence.Icons.IsEmpty) continue;
-            if (FenceScrollGeometry.MaxOffset(fence, Metrics, _host.GetScale(fence)) > 1)
-                (scrollable ??= []).Add(fence.Id);
-        }
-        _host.SyncShellHook(_fences, _matched, animatedHeight, scrollable, repaint);
+        if (_host.ShellHookAttached) _host.PublishFrame(proposed ?? _fences, _matched, animatedHeight, null, repaint, preview);
     }
     private void ApplySnapshot(DesktopIconSnapshot snapshot)
     {
@@ -490,7 +482,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         { present?.Invoke(); _host.FlushDamage(); return; }
         if (fence.IsCollapsed) { present?.Invoke(); _host.FlushDamage(); return; }
         var scroll = _host.ShellHookAttached ? FenceScrollGeometry.Clamp(GetScrollOffset(fence.Id), fence, Metrics, scale) : 0;
-        var batch = new MoveBatch(fence.Icons.Length) { Present = present };
+        var batch = new MoveBatch(fence.Icons.Length) { Present = present, Preview = (fence, scale) };
         for (var i = 0; i < fence.Icons.Length; i++)
         {
             var assignment = fence.Icons[i];
@@ -518,9 +510,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         var proposed = _fences.Select(f => f.Id == fence.Id ? fence : f).ToArray();
         var targets = IconPlacement.Targets(proposed, _monitors, Metrics, fence.Id, _scrollOffsets).Where(t => _matched.ContainsKey(t.StableId)).ToArray();
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var batch = new MoveBatch(Math.Max(1, targets.Length)) { Present = present, Completion = completion };
+        var batch = new MoveBatch(Math.Max(1, targets.Length)) { Present = present, Completion = completion, Proposed = proposed };
         foreach (var target in targets) batch.Add(target);
-        if (_host.ShellHookAttached) _host.SyncShellHook(proposed, _matched, repaint: false);
         Enqueue(batch); await completion.Task;
         RequestObservation(); // settles the Hidden attribute layer for the new state
     }
@@ -636,10 +627,12 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     private void Enqueue(MoveBatch batch)
     {
         if (_disposed) { batch.Completion?.TrySetCanceled(); batch.Dispose(); return; }
+        batch.Revision = _revision;
         if (batch.Count == 0 && !batch.Verified)
         {
             try
             {
+                SyncShellHook(proposed: batch.Proposed, preview: batch.Preview);
                 batch.Present?.Invoke(); _host.FlushDamage(); LastPresentationAt = Stopwatch.GetTimestamp();
                 batch.Completion?.TrySetResult();
             }
@@ -663,6 +656,11 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                 var batch = _pending; _pending = null;
                 try
                 {
+                    if (!batch.Verified)
+                    {
+                        if (batch.Revision != _revision) continue;
+                        SyncShellHook(proposed: batch.Proposed, preview: batch.Preview);
+                    }
                     _host.SetIconTargets(batch);
                     var positionStart = Stopwatch.GetTimestamp();
                     if (batch.Verified)
@@ -689,8 +687,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                             var updated = old with { Position = target.Position, Bounds = old.Bounds with { X = old.Bounds.X + deltaX, Y = old.Bounds.Y + deltaY } };
                             _matched[target.StableId] = updated;
                         }
+                        if (_revision != batch.Revision) continue;
                         _host.EnsureStacking();
-                        SyncShellHook();
+                        SyncShellHook(proposed: batch.Proposed, preview: batch.Preview);
                     }
                     _host.ReconcileExplorerPresentation();
                     var iconTime = Stopwatch.GetElapsedTime(positionStart).TotalMilliseconds;
@@ -839,6 +838,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     internal sealed class MoveBatch : IReadOnlyList<DesktopIconTarget>, IDisposable
     {
         private DesktopIconTarget[] _items;
+        public long Revision { get; set; }
+        public (Fence Fence, double Scale)? Preview { get; init; }
+        public IReadOnlyList<Fence>? Proposed { get; init; }
         public bool Verified { get; init; }
         public IReadOnlyList<DesktopIconTarget>? Recovery { get; init; }
         public Action? Present { get; init; }

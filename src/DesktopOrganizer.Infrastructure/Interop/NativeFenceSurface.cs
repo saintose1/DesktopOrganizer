@@ -225,19 +225,29 @@ internal sealed class NativeFenceSurface : IDisposable
         if (strokeCov > 0f) row[x] = BlendOver(row[x], ScalePremul(edge, strokeCov));
     }
 
+    internal static (int Left, int Top, int Right, int Bottom)? ThumbBounds(int width, int height, int headerHeight,
+        int border, int radius, double scale, ScrollThumbMetrics thumb)
+    {
+        if (border < 1 || width <= border || !double.IsFinite(thumb.TopFraction) || !double.IsFinite(thumb.HeightFraction)) return null;
+        var margin = Math.Max(4, (int)Math.Round(4 * scale));
+        var top = Math.Max(radius, headerHeight + margin);
+        var track = height - Math.Max(radius, border + margin) - top;
+        if (track < 12) return null;
+        var fraction = Math.Clamp(thumb.HeightFraction, 0, 1);
+        var size = Math.Min(track, Math.Max((int)Math.Round(18 * scale), (int)Math.Round(track * fraction)));
+        var progress = Math.Clamp(thumb.TopFraction / Math.Max(0.0001, 1 - fraction), 0, 1);
+        var start = top + (int)Math.Round((track - size) * progress);
+        var thickness = Math.Clamp((int)Math.Round(4 * scale), 1, border);
+        var left = width - border + (border - thickness) / 2;
+        return (left, start, left + thickness, start + size);
+    }
+
     private void DrawScrollThumb(int width, int height, int headerHeight, int border, double scale, ScrollThumbMetrics thumb, string textColor)
     {
-        var trackTop = headerHeight + Math.Max(4, (int)Math.Round(4 * scale));
-        var trackBottom = height - border - Math.Max(4, (int)Math.Round(4 * scale));
-        var trackHeight = trackBottom - trackTop;
-        if (trackHeight < 12) return;
-        var thumbWidth = Math.Clamp((int)Math.Round(4 * scale), 3, 6);
-        var thumbRight = width - Math.Max(4, (int)Math.Round(4 * scale));
-        var thumbLeft = Math.Max(1, thumbRight - thumbWidth);
-        var thumbHeight = Math.Max((int)Math.Round(18 * scale), (int)Math.Round(trackHeight * thumb.HeightFraction));
-        var thumbTop = trackTop + (int)Math.Round((trackHeight - thumbHeight) * (thumb.TopFraction / Math.Max(0.0001, 1.0 - thumb.HeightFraction)));
-        thumbTop = Math.Clamp(thumbTop, trackTop, trackBottom - thumbHeight);
-        var thumbBottom = Math.Min(trackBottom, thumbTop + thumbHeight);
+        var bounds = ThumbBounds(width, height, headerHeight, border, _radius, scale, thumb);
+        if (bounds is not { } box) return;
+        var (thumbLeft, thumbTop, thumbRight, thumbBottom) = box;
+        var thumbWidth = thumbRight - thumbLeft;
         var pillColor = AppearancePixels.FromHex(textColor, 48);
         var capRadius = thumbWidth * 0.5f;
 

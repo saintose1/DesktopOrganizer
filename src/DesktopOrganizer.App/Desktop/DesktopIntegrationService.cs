@@ -279,6 +279,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             _host.InteractionEnabled = _interactionAllowed;
             ConnectionChanged?.Invoke(this, EventArgs.Empty);
             _surfacesDirty = true;
+            _icons?.SyncShellHook();
             Reconcile(discover: false); RefreshHoverPointer();
         }
     }
@@ -362,6 +363,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             // while callbacks are gated. Restore its icons before resuming observation.
             if (!_disposed && _fences.Any(f => _rendered.TryGetValue(f.Id, out var state) && state.Fence != DisplayFence(f))) _icons?.SetFences(DisplayFences());
             _surfacesDirty = true;
+            _icons?.SyncShellHook();
             Reconcile(discover: false);
             RefreshHoverPointer();
         }
@@ -411,6 +413,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             _animatedHeight = null;
             _phase = PresentationPhase.Idle; if (_icons is not null) _icons.InteractionActive = false;
             _host.InteractionEnabled = _interactionAllowed; ConnectionChanged?.Invoke(this, EventArgs.Empty);
+            _icons?.SyncShellHook();
             _surfacesDirty = true;
             Reconcile(discover: false);
             RefreshHoverPointer();
@@ -580,23 +583,36 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             // report an empty client rect; keep existing surfaces rather than tearing them down and recreating.
             if (area.Width <= 0 || area.Height <= 0) return;
             var visible = new HashSet<Guid>(_fences.Length);
+            string? renderError = null;
             foreach (var fence in _fences)
             {
-                var scale = _host.GetScale(fence);
-                if (FenceSurfaceLayout.Clip(fence, area, scale) is null) continue;
-                visible.Add(fence.Id);
-                if (!_host.Contains(fence.Id)) _rendered.Remove(fence.Id);
-                RenderFence(DisplayFence(fence), area, scale);
+                try
+                {
+                    var displayed = DisplayFence(fence);
+                    var scale = _host.GetScale(displayed);
+                    if (FenceSurfaceLayout.Clip(displayed, area, scale) is null) continue;
+                    visible.Add(fence.Id);
+                    if (!_host.Contains(fence.Id)) _rendered.Remove(fence.Id);
+                    RenderFence(displayed, area, scale);
+                }
+                catch (Exception error)
+                {
+                    renderError = error.Message;
+                    if (_lastError != renderError) _logger.LogWarning(error, "Single Fence render deferred");
+                    _rendered.Remove(fence.Id); _renderer.Remove(fence.Id);
+                    try { _host.Remove(fence.Id); }
+                    catch (Exception cleanup) { _logger.LogWarning(cleanup, "Fence cleanup deferred"); }
+                }
             }
             foreach (var removed in _rendered.Keys.Except(visible).ToArray())
             {
                 _host.Remove(removed); _rendered.Remove(removed); _renderer.Remove(removed);
             }
-            _lastError = null;
-            _surfacesDirty = false;
+            _lastError = renderError;
+            _surfacesDirty = renderError is not null;
             _host.FlushDamage();
             _renderer.TrimGraphicsCache();
-            Publish(new(true, _host.SurfaceCount, _host.Handles!.ToString(), IconStatus: _icons?.Status ?? ""));
+            Publish(new(true, _host.SurfaceCount, _host.Handles!.ToString(), renderError, IconStatus: _icons?.Status ?? ""));
         }
         catch (Exception exception)
         {

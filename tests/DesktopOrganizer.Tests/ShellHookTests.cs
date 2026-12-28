@@ -660,6 +660,39 @@ public sealed class ShellHookTests
         throw new InvalidOperationException("The test requires a physical hit before filtering.");
     }
 
+    [Fact]
+    public Task PublicationChangesOnlyAtNextPaint()
+    {
+        ShellHookBridge? writer = null;
+        var results = new List<int>();
+        void Print(nint list, nint dc)
+        {
+            var draw = Marshal.AllocHGlobal(192);
+            try
+            {
+                Marshal.Copy(new byte[192], 0, draw, 192);
+                Marshal.WriteIntPtr(draw, list);
+                Marshal.WriteInt32(draw, 16, -12);
+                Marshal.WriteIntPtr(draw, 32, dc);
+                Marshal.WriteInt32(draw, 24, 0x10001);
+                for (int i = 0; i < 2; i++)
+                {
+                    results.Add((int)NativeMethods.SendMessage(NativeMethods.GetParent(list), 0x4E, 0, draw) & 4);
+                    writer!.UpdateState([], [ShellHookBridge.ItemRuleHidden]);
+                }
+            }
+            finally { Marshal.FreeHGlobal(draw); }
+        }
+        return WithLocalList((list, bridge, _) =>
+        {
+            writer = bridge;
+            bridge.UpdateState([], [0]);
+            PrintToMemoryDc(list, 400, 400);
+            PrintToMemoryDc(list, 400, 400);
+            Assert.Equal([0, 0, 4, 4], results);
+        }, print: Print);
+    }
+
     private static Task WithLocalList(Action<nint, ShellHookBridge, List<uint>> verify, bool ownerData = false,
         Action<nint, nint>? print = null)
     {

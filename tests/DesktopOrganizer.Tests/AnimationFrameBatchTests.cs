@@ -40,9 +40,13 @@ public sealed class AnimationFrameBatchTests
     public void FinalFrameReassertsTheWholeSet()
     {
         var send = new List<DesktopIconTarget>();
-        Assert.False(AnimationFrameBatch.Select(Frame, id => Frame.First(t => t.StableId == id).Position, final: true, send));
+        var calls = 0;
+        if (AnimationFrameBatch.Select(Frame, id => Frame.First(t => t.StableId == id).Position, final: true, send)) calls++;
+        Assert.Equal(1, calls);
         Assert.Equal(Frame, send);
         Assert.True(AnimationFrameBatch.Select(Frame, _ => null, final: true, send));
         Assert.Equal(Frame, send);
+        Assert.False(AnimationFrameBatch.Select([], _ => null, final: true, send));
+        Assert.Empty(send);
     }
 }

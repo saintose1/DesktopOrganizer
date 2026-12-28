@@ -30,7 +30,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     private int _hookFenceCount;
     private bool _shellHookEventsWired;
     private bool _attached;
-    private IReadOnlyDictionary<string, DesktopIcon>? _verified;
+    private Dictionary<string, int>? _verified;
     internal long InventoryGeneration { get; private set; }
     internal long ExplorerGeneration { get; private set; }
     public bool ShellHookAttached => _attached && _shellHook.IsAttached;
@@ -45,11 +45,11 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     internal bool AcceptInventory(long generation, IReadOnlyDictionary<string, DesktopIcon> icons)
     {
         if (generation != InventoryGeneration) return false;
-        _verified = icons;
+        _verified = icons.ToDictionary(pair => pair.Key, pair => pair.Value.Index, FenceIconLayout.IdentityComparer);
         return true;
     }
     internal bool Verified(DesktopIcon icon) => _verified is not null &&
-        _verified.TryGetValue(icon.StableId, out var known) && known.Index == icon.Index;
+        _verified.TryGetValue(icon.StableId, out var known) && known == icon.Index;
 
     private void OnDetached()
     {
@@ -424,7 +424,12 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         _logger.LogInformation("Desktop Quick-Hide {State}", hidden ? "enabled" : "disabled");
     }
     public void SyncShellHook(IReadOnlyList<Fence> fences, IReadOnlyDictionary<string, DesktopIcon> matched,
-        (Guid Id, double Height)? animatedHeight = null, IReadOnlySet<Guid>? scrollableFences = null, bool repaint = false)
+        (Guid Id, double Height)? animatedHeight = null, IReadOnlySet<Guid>? scrollableFences = null, bool repaint = false) =>
+        PublishFrame(fences, matched, animatedHeight, scrollableFences, repaint);
+
+    internal void PublishFrame(IReadOnlyList<Fence> fences, IReadOnlyDictionary<string, DesktopIcon> matched,
+        (Guid Id, double Height)? animatedHeight, IReadOnlySet<Guid>? scrollableFences, bool repaint,
+        (Fence Fence, double Scale)? preview = null)
     {
         if (!ShellHookAttached || Handles is null || _verified is null) return;
         var count = Math.Min(fences.Count, ShellHookBridge.MaxFences);
@@ -437,8 +442,10 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         for (var i = 0; i < count; i++)
         {
             var fence = fences[i];
+            var moving = preview.HasValue && preview.Value.Fence.Id == fence.Id;
+            if (moving) fence = preview!.Value.Fence;
             _hookFenceIds[i] = fence.Id;
-            var scale = GetScale(fence);
+            var scale = moving ? preview!.Value.Scale : GetScale(fence);
             var animating = animatedHeight is { } anim && anim.Id == fence.Id;
             var visibleHeight = animating ? animatedHeight!.Value.Height : FenceInteractionGeometry.VisibleHeight(fence, scale);
             var header = (int)Math.Ceiling(FenceInteractionGeometry.HeaderHeight * scale);
@@ -449,7 +456,9 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             var bottom = (int)Math.Ceiling(fence.Y + visibleHeight - border) - _iconArea.Y;
             uint flags = 0;
             if (fence.IsCollapsed && !animating) flags |= FenceClipDescriptor.FlagCollapsed;
-            if (scrollableFences is not null && scrollableFences.Contains(fence.Id)) flags |= FenceClipDescriptor.FlagScrollable;
+            if (!animating && !fence.IsSearch && !fence.IsCollapsed &&
+                (scrollableFences?.Contains(fence.Id) ?? FenceScrollGeometry.MaxOffset(fence, IconMetrics, scale) > 1))
+                flags |= FenceClipDescriptor.FlagScrollable;
             if (animating) flags |= FenceClipDescriptor.FlagAnimating;
             descriptors[i] = new() { Left = left, Top = top, Right = Math.Max(left, right), Bottom = Math.Max(top, bottom), Flags = flags };
 
@@ -461,17 +470,8 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
                 if (!Verified(icon)) { InvalidateInventory(); OnIconsChanged(); return; }
                 var idx = icon.Index;
                 if ((uint)idx >= ShellHookBridge.MaxItems) continue;
-                var itemRule = rule;
-                if (!collapsedAndIdle)
-                {
-                    var il = icon.Bounds.X - _iconArea.X;
-                    var it = icon.Bounds.Y - _iconArea.Y;
-                    if (descriptors[i].Right <= descriptors[i].Left || descriptors[i].Bottom <= descriptors[i].Top ||
-                        il + icon.Bounds.Width <= descriptors[i].Left || it + icon.Bounds.Height <= descriptors[i].Top ||
-                        il >= descriptors[i].Right || it >= descriptors[i].Bottom)
-                        itemRule = ShellHookBridge.ItemRuleHidden;
-                }
-                rules[idx] = itemRule;
+                // The live item rect can move during the Shell call. Both paint and input intersect it with this clip.
+                rules[idx] = rule;
                 if (idx > maxIndex) maxIndex = idx;
             }
         }

@@ -77,16 +77,16 @@ inline uint32_t LoadAcquire(volatile uint32_t* target) {
     return static_cast<uint32_t>(InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(target), 0, 0));
 }
 
-void PushClipDc(HDC hdc, int savedDc, DWORD_PTR item) {
-    if (g_dcStackDepth < kMaxDcStack) {
-        g_dcStack[g_dcStackDepth++] = { hdc, savedDc, item, g_depth };
-    }
+bool RestoreSaved(HDC dc, int saved) {
+    if (RestoreDC(dc, saved)) return true;
+    if (g_state) AtomicSet(&g_state->error, ERROR_INVALID_HANDLE);
+    return false;
 }
 
 void RestoreClipDc(HDC hdc, bool matchItem, DWORD_PTR item, unsigned minDepth = g_depth) {
     for (int i = g_dcStackDepth - 1; i >= 0; --i) {
-        if (g_dcStack[i].hdc == hdc && g_dcStack[i].depth >= minDepth && (!matchItem || g_dcStack[i].item == item)) {
-            RestoreDC(hdc, g_dcStack[i].savedDc);
+        if ((!hdc || g_dcStack[i].hdc == hdc) && g_dcStack[i].depth >= minDepth && (!matchItem || g_dcStack[i].item == item)) {
+            RestoreSaved(g_dcStack[i].hdc, g_dcStack[i].savedDc);
             for (int j = i; j < g_dcStackDepth - 1; ++j) {
                 g_dcStack[j] = g_dcStack[j + 1];
             }
@@ -137,12 +137,34 @@ bool ReadSnapshot(bool fresh = false) {
     return !fresh && g_haveSnapshot;
 }
 
-bool TryReadItemDrawRule(uint32_t idx, bool& hideAll, uint8_t& rule, DoFenceClipRect& clip, bool& hasClip) {
-    if (!ReadSnapshot()) return false;
-    hideAll = g_snapshot.hideAll != 0;
-    rule = idx < g_snapshot.itemRuleCount ? g_snapshot.itemRules[idx] : DO_ITEM_NORMAL;
+// A nested print can use a newer publication without changing the enclosing paint.
+DoSnapshot g_frames[kMaxDcStack]{};
+unsigned g_frameDepth = 0;
+const DoSnapshot* g_frame = nullptr;
+struct PaintScope {
+    const DoSnapshot* previous = g_frame;
+    PaintScope() {
+        g_frame = nullptr;
+        if (++g_frameDepth <= kMaxDcStack && ReadSnapshot(true)) {
+            g_frames[g_frameDepth - 1] = g_snapshot;
+            g_frame = &g_frames[g_frameDepth - 1];
+        }
+    }
+    ~PaintScope() {
+        RestoreClipDc(nullptr, false, 0, g_depth + 1);
+        g_frame = previous;
+        --g_frameDepth;
+    }
+};
+
+bool TryReadItemDrawRule(uint32_t idx, bool& hideAll, uint8_t& rule, DoFenceClipRect& clip, bool& hasClip, bool drawing = false) {
+    const DoSnapshot* frame = drawing ? g_frame : nullptr;
+    if (!frame && !ReadSnapshot(true)) return false;
+    const auto& snapshot = frame ? *frame : g_snapshot;
+    hideAll = snapshot.hideAll != 0;
+    rule = idx < snapshot.itemRuleCount ? snapshot.itemRules[idx] : DO_ITEM_NORMAL;
     hasClip = rule >= DO_ITEM_CLIP_BASE;
-    if (hasClip) clip = g_snapshot.fences[rule - DO_ITEM_CLIP_BASE];
+    if (hasClip) clip = snapshot.fences[rule - DO_ITEM_CLIP_BASE];
     return true;
 }
 
@@ -439,7 +461,7 @@ LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     AtomicInc(&g_state->customDrawPrePaint);
                     RestoreClipDc(cd->nmcd.hdc, false, 0);
                     LRESULT base = DefSubclassProc(hwnd, msg, wParam, lParam);
-                    return Active() ? base | CDRF_NOTIFYITEMDRAW : base;
+                    return Active() && !(base & CDRF_SKIPDEFAULT) ? base | CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT : base;
                 }
                 case CDDS_ITEMPREPAINT: {
                     AtomicInc(&g_state->customDrawItemPre);
@@ -451,7 +473,7 @@ LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     DoFenceClipRect clip{};
                     bool hasClip = false;
                     uint32_t idx = static_cast<uint32_t>(cd->nmcd.dwItemSpec);
-                    if (!TryReadItemDrawRule(idx, hideAll, rule, clip, hasClip)) {
+                    if (!TryReadItemDrawRule(idx, hideAll, rule, clip, hasClip, true)) {
                         break;
                     }
 
@@ -470,14 +492,14 @@ LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                             AtomicInc(&g_state->customDrawSkipped);
                             return CDRF_SKIPDEFAULT;
                         }
-                    if (g_dcStackDepth == kMaxDcStack) return CDRF_SKIPDEFAULT;
+                    if (!g_frame || g_dcStackDepth >= kMaxDcStack) return CDRF_SKIPDEFAULT;
                     int saved = SaveDC(cd->nmcd.hdc);
                     if (saved != 0) {
                         if (IntersectClipRect(cd->nmcd.hdc, clip.left, clip.top, clip.right, clip.bottom) == ERROR) {
-                            RestoreDC(cd->nmcd.hdc, saved);
+                            RestoreSaved(cd->nmcd.hdc, saved);
                             return CDRF_SKIPDEFAULT;
                         }
-                            PushClipDc(cd->nmcd.hdc, saved, cd->nmcd.dwItemSpec);
+                            g_dcStack[g_dcStackDepth++] = { cd->nmcd.hdc, saved, cd->nmcd.dwItemSpec, g_depth };
                             AtomicInc(&g_state->customDrawClipped);
                             LRESULT base = DefSubclassProc(hwnd, msg, wParam, lParam);
                             if (!Active() || (base & CDRF_SKIPDEFAULT) != 0) {
@@ -535,11 +557,9 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return reply == -1 ? DefSubclassProc(hwnd, msg, wParam, lParam) : reply;
 
     if (Active()) {
-        if (msg == WM_PRINTCLIENT || msg == WM_PRINT) {
-            LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
-            // The caller still owns this DC even if the nested renderer omitted its post-paint.
-            RestoreClipDc(reinterpret_cast<HDC>(wParam), false, 0, g_depth + 1);
-            return result;
+        if (msg == WM_PRINTCLIENT || msg == WM_PRINT || msg == WM_PAINT) {
+            PaintScope paint;
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
         }
         if (msg == LVM_HITTEST || msg == LVM_SUBITEMHITTEST) {
             LRESULT hit = DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -677,7 +697,7 @@ void FinishClose() {
     g_state = nullptr;
     g_shmHandle = nullptr;
     g_defView = g_iconList = nullptr;
-    g_dcStackDepth = 0;
+    RestoreClipDc(nullptr, false, 0, 0);
     g_swallowed = g_cancelledUps = 0;
     g_life = nullptr;
     g_phase = Phase::Detached;
