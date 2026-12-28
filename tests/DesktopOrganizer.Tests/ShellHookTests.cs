@@ -12,6 +12,7 @@ public sealed class ShellHookTests
     public void SharedMemoryStructMatchesNativeCppAbiSize()
     {
         Assert.Equal(10880, ShellHookBridge.SharedStateByteSize);
+        Assert.Equal(10876, Marshal.OffsetOf<ShellHookBridge.ShellHookSharedState>("QuickHideAttempts").ToInt32());
         Assert.Equal(3596, Marshal.SizeOf<ShellHookBridge.Snapshot>());
         Assert.Equal(1548, Marshal.OffsetOf<ShellHookBridge.Snapshot>("ItemRules").ToInt32());
         Assert.Equal(24, Marshal.OffsetOf<ShellHookBridge.ShellHookSharedState>("Session").ToInt32());
@@ -391,6 +392,328 @@ public sealed class ShellHookTests
         }
         finally { NativeMethods.DestroyWindow(window); }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task InvisibleSelectionMatrix(bool ownerData) => WithLocalList((list, bridge, forwarded) =>
+    {
+        void AssertHiddenClear() => Assert.Equal(0, State(list, 1));
+        SetState(list, 0, 2);
+        SetState(list, 1, 3);
+        Assert.Equal(3, State(list, 1));
+        NativeMethods.SendMessage(list, 0x1043, 0, 1); // LVM_SETSELECTIONMARK
+        bridge.UpdateState([], [0, 1, 0]);
+        PumpMessages();
+        AssertHiddenClear();
+        Assert.Equal(2, State(list, 0));
+        Assert.Equal(-1, (int)NativeMethods.SendMessage(list, 0x1042, 0, 0));
+
+        SetState(list, 1, 3);
+        AssertHiddenClear();
+        SetState(list, -1, 2, mask: 2); // bulk selection as used by Select All
+        AssertHiddenClear();
+        Assert.Equal(2, State(list, 0) & 2);
+        Assert.Equal(2, State(list, 2) & 2);
+        foreach (var key in new[] { 0x24, 0x27, 0x23, 0x25, 0x20 }) // Home, Right, End, Left, Space
+        {
+            NativeMethods.SendMessage(list, 0x100, key, 0);
+            AssertHiddenClear();
+        }
+        NativeMethods.SendMessage(list, 0x102, 'H', 0); // type-to-search
+        AssertHiddenClear();
+        NativeMethods.SendMessage(list, 0x102, 1, 0); // Ctrl+A character
+        AssertHiddenClear();
+
+        foreach (var key in new[] { 0x0D, 0x71, 0x2E }) // Enter, F2, Delete
+        {
+            bridge.UpdateState([], []);
+            SetState(list, 1, 3);
+            bridge.UpdateState([], [0, 1]);
+            forwarded.Clear();
+            NativeMethods.SendMessage(list, 0x100, key, 0); // before the posted refresh
+            Assert.DoesNotContain(0x100u, forwarded);
+            AssertHiddenClear();
+        }
+
+        bridge.UpdateState([], []);
+        SetState(list, 2, 3);
+        bridge.UpdateState([new() { Left = 320, Top = 250, Right = 390, Bottom = 390 }], [0, 0, 2]);
+        PumpMessages();
+        Assert.Equal(0, State(list, 2)); // actual item rectangle is outside the viewport
+        SetState(list, 0, 3);
+        bridge.HideAll = true;
+        PumpMessages();
+        Assert.Equal(0, State(list, 0));
+        SetState(list, -1, 2, mask: 2);
+        Assert.Equal(0, (int)NativeMethods.SendMessage(list, 0x1032, 0, 0)); // LVM_GETSELECTEDCOUNT
+        forwarded.Clear();
+        foreach (var key in new[] { 0x0D, 0x71, 0x2E }) NativeMethods.SendMessage(list, 0x100, key, 0);
+        NativeMethods.SendMessage(list, 0x111, 1, 0);
+        NativeMethods.SendMessage(list, 0x1076, 1, 0); // LVM_EDITLABELW
+        Assert.Empty(forwarded);
+        bridge.HideAll = false;
+        SetState(list, 0, 3);
+        NativeMethods.SendMessage(list, 0x100, 0x0D, 0);
+        Assert.Contains(0x100u, forwarded);
+    }, ownerData);
+
+    [Fact]
+    public Task NavigationSkipsHiddenTargets() => WithLocalList((list, bridge, _) =>
+    {
+        bridge.UpdateState([], [0, 1, 0]);
+        SetState(list, 0, 3);
+        NativeMethods.SendMessage(list, 0x100, 0x27, 0); // Right
+        Assert.Equal(3, State(list, 2));
+        NativeMethods.SendMessage(list, 0x100, 0x25, 0); // Left
+        Assert.Equal(3, State(list, 0));
+        bridge.UpdateState([], [1, 0, 0]);
+        NativeMethods.SendMessage(list, 0x100, 0x24, 0); // Home
+        Assert.Equal(3, State(list, 1));
+        bridge.UpdateState([], [0, 0, 1]);
+        NativeMethods.SendMessage(list, 0x100, 0x23, 0); // End
+        Assert.Equal(3, State(list, 1));
+    });
+
+    [Theory]
+    [InlineData(0x10)] // Shift
+    [InlineData(0x11)] // Ctrl
+    public Task ModifiedNavigationPreservesVisibleAnchorAndSkipsInvisibleItem(int modifier) => WithLocalList((list, bridge, _) =>
+    {
+        bridge.UpdateState([], [0, 1, 0]);
+        SetState(list, 0, 3);
+        NativeMethods.SendMessage(list, 0x1043, 0, 0);
+        // Only this fixture's STA input table changes. Never send a system keystroke.
+        var saved = new byte[256];
+        Assert.True(GetKeyboardState(saved));
+        var keys = new byte[256];
+        keys[modifier] = 128;
+        Assert.True(SetKeyboardState(keys));
+        try { NativeMethods.SendMessage(list, 0x100, 0x27, 0); }
+        finally { Assert.True(SetKeyboardState(saved)); }
+        Assert.Equal(2, State(list, 0));
+        Assert.Equal(0, State(list, 1));
+        Assert.Equal(modifier == 0x10 ? 3 : 1, State(list, 2));
+    });
+
+    [DllImport("user32.dll")] private static extern bool GetKeyboardState([Out] byte[] keys);
+    [DllImport("user32.dll")] private static extern bool SetKeyboardState(byte[] keys);
+
+    [Fact]
+    public Task HiddenMousePairsLeaveVisibleSelectionAndRealBackgroundIntact() => WithLocalList((list, bridge, forwarded) =>
+    {
+        var hidden = FindPoint(list, 1);
+        var visible = FindPoint(list, 0);
+        var requested = 0;
+        bridge.QuickHideRequested += () => requested++;
+        bridge.UpdateState([new() { Left = 200, Top = 0, Right = 320, Bottom = 120 }], [0, 1]);
+        SetState(list, 0, 3);
+        foreach (var down in new uint[] { 0x201, 0x203, 0x204, 0x206 })
+        {
+            var left = down < 0x204;
+            var up = left ? 0x202u : 0x205u;
+            forwarded.Clear();
+            NativeMethods.SendMessage(list, down, (left ? 1 : 2) | 12, hidden); // Shift+Ctrl
+            NativeMethods.SendMessage(list, 0x200, left ? 1 : 2, visible);
+            NativeMethods.SendMessage(list, up, 0, visible);
+            Assert.Empty(forwarded);
+            Assert.Equal(3, State(list, 0));
+            NativeMethods.SendMessage(list, left ? 0x201u : 0x204u, left ? 1 : 2, visible);
+            NativeMethods.SendMessage(list, up, 0, visible);
+            Assert.Equal(2, forwarded.Count);
+        }
+        NativeMethods.SendMessage(list, 0x201, 1, hidden);
+        NativeMethods.SendMessage(list, 0x1F, 0, 0); // WM_CANCELMODE
+        forwarded.Clear();
+        NativeMethods.SendMessage(list, 0x202, 0, visible);
+        Assert.Empty(forwarded);
+        NativeMethods.SendMessage(list, 0x201, 1, hidden);
+        NativeMethods.SendMessage(list, 0x215, 0, 0); // WM_CAPTURECHANGED, release went elsewhere
+        Assert.Empty(forwarded);
+        NativeMethods.SendMessage(list, 0x201, 1, visible);
+        NativeMethods.SendMessage(list, 0x202, 0, visible);
+        Assert.Equal([0x201u, 0x202u], forwarded);
+        NativeMethods.SendMessage(list, 0x203, 1, Pack(310, 110)); // inside fence but no item
+        NativeMethods.SendMessage(list, 0x203, 1, Pack(-5, 110));
+        PumpMessages();
+        Assert.Equal(0, requested);
+        forwarded.Clear();
+        NativeMethods.SendMessage(list, 0x203, 1, Pack(380, 380));
+        NativeMethods.SendMessage(list, 0x202, 0, Pack(380, 380));
+        PumpMessages();
+        Assert.Empty(forwarded);
+        Assert.Equal(1, requested);
+    });
+
+    [Fact]
+    public Task QuickHideRequiresCurrentValidSnapshotAndPhysicalBackground() => WithLocalList((list, bridge, forwarded) =>
+    {
+        var requests = 0;
+        bridge.QuickHideRequested += () => requests++;
+        void DoubleClick() => NativeMethods.SendMessage(list, 0x203, 1, Pack(380, 380));
+        DoubleClick(); // no published layout yet
+        bridge.UpdateState([], []);
+        using var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(bridge.MappingName);
+        using var view = map.CreateViewAccessor();
+        var publication = view.ReadUInt32(36);
+        view.Write(36, 3u); // invalid slot, cached geometry cannot authorize a toggle
+        DoubleClick();
+        view.Write(36, publication);
+        PumpMessages();
+        Assert.Equal(0, requests);
+        Assert.Equal(0u, bridge.ReadTelemetry().QuickHideAttempts);
+        DoubleClick();
+        bridge.UpdateState([], [0, 1]); // invalidate already queued notification
+        PumpMessages();
+        Assert.Equal(0, requests);
+        DoubleClick();
+        PumpMessages();
+        Assert.Equal(1, requests);
+        Assert.Equal(2u, bridge.ReadTelemetry().QuickHideAttempts);
+        Assert.Equal(2u, bridge.ReadTelemetry().DblClickEvents);
+        (int, int)? received = null;
+        bridge.IsBackground = (x, y) => { received = (x, y); return false; }; // header in host bounds
+        NativeMethods.SendMessage(list, 0x203, 1, Pack(370, 381));
+        PumpMessages();
+        Assert.Equal((370, 381), received);
+        Assert.Equal(1, requests);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task NestedPrintRetainsOuterVisibilityClip(bool sameDc)
+    {
+        var depth = 0;
+        var samples = new List<(int Level, int Before, int After, int Result)>();
+        void Print(nint list, nint dc)
+        {
+            var level = ++depth;
+            var draw = Marshal.AllocHGlobal(192);
+            try
+            {
+                Marshal.Copy(new byte[192], 0, draw, 192);
+                Marshal.WriteIntPtr(draw, list);
+                Marshal.WriteInt32(draw, 16, -12); // NM_CUSTOMDRAW, x64 NMCUSTOMDRAW
+                Marshal.WriteIntPtr(draw, 32, dc);
+                Marshal.WriteIntPtr(draw, 56, level - 1);
+                int Notify(int stage)
+                {
+                    Marshal.WriteInt32(draw, 24, stage);
+                    return (int)NativeMethods.SendMessage(NativeMethods.GetParent(list), 0x4E, 0, draw);
+                }
+                var result = Notify(0x10001); // item pre
+                GetClipBox(dc, out var before);
+                if (level < 5)
+                {
+                    if (sameDc) NativeMethods.SendMessage(list, 0x318, dc, 4);
+                    else PrintToMemoryDc(list, 400, 400);
+                }
+                GetClipBox(dc, out var after);
+                samples.Add((level, before.Left, after.Left, result));
+                if (level < 4) Notify(0x10002); // level 4 deliberately omits post
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(draw);
+                depth--;
+            }
+        }
+        return WithLocalList((list, bridge, _) =>
+        {
+            var clips = Enumerable.Range(1, 5).Select(level => new FenceClipDescriptor
+                { Left = level * 10, Top = 0, Right = 390, Bottom = 390 }).ToArray();
+            bridge.UpdateState(clips, [2, 3, 4, 5, 6]);
+            PrintToMemoryDc(list, 400, 400);
+            Assert.Equal(5, samples.Count);
+            Assert.Equal(4, samples[0].Result); // no fifth SaveDC without a matching slot
+            foreach (var sample in samples.Skip(1))
+            {
+                Assert.Equal(sample.Level * 10, sample.Before);
+                Assert.Equal(sample.Before, sample.After);
+                Assert.Equal(0x10, sample.Result & 0x10);
+            }
+        }, print: Print);
+    }
+
+    [DllImport("gdi32.dll")] private static extern int GetClipBox(nint dc, out NativeMethods.Rect rect);
+
+    private static int State(nint list, int index) => (int)NativeMethods.SendMessage(list, 0x102C, index, 3);
+
+    private static void SetState(nint list, int index, uint state, uint mask = 3)
+    {
+        var data = Marshal.AllocHGlobal(Marshal.SizeOf<LvItem>());
+        try
+        {
+            Marshal.StructureToPtr(new LvItem { State = state, StateMask = mask }, data, false);
+            NativeMethods.SendMessage(list, 0x102B, index, data);
+        }
+        finally { Marshal.FreeHGlobal(data); }
+    }
+
+    private static nint FindPoint(nint list, int index)
+    {
+        var point = GetItemPos(list, index);
+        for (var y = point.Y; y < point.Y + 80; y += 3)
+            for (var x = point.X; x < point.X + 60; x += 3)
+                if (HitTest(list, x, y) == index) return Pack(x, y);
+        throw new InvalidOperationException("The test requires a physical hit before filtering.");
+    }
+
+    private static Task WithLocalList(Action<nint, ShellHookBridge, List<uint>> verify, bool ownerData = false,
+        Action<nint, nint>? print = null)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            nint parent = 0;
+            var forwarded = new List<uint>();
+            SubclassProc observe = (hwnd, msg, wp, lp, _, _) =>
+            {
+                if (msg == 0x318 && print is not null) { print(hwnd, wp); return 0; }
+                if (msg is >= 0x200 and <= 0x206 or 0x111 or 0x1076 || (msg == 0x100 && wp is 0x0D or 0x71 or 0x2E))
+                {
+                    forwarded.Add(msg);
+                    return 0; // No OS mouse capture, popup or command in this fixture.
+                }
+                return DefSubclassProc(hwnd, msg, wp, lp);
+            };
+            try
+            {
+                var icc = new InitCommonControlsExData { Size = 8, Icc = 1 };
+                InitCommonControlsEx(ref icc);
+                parent = NativeMethods.CreateWindowEx(0, "STATIC", "", 0, 0, 0, 400, 400, 0, 0, 0, 0);
+                var list = NativeMethods.CreateWindowEx(0, "SysListView32", "Local",
+                    ownerData ? 0x50001000u : 0x50000000u, 0, 0, 400, 400, parent, 0, 0, 0);
+                Assert.NotEqual(0, list);
+                if (ownerData) NativeMethods.SendMessage(list, 0x102F, 3, 0);
+                else
+                {
+                    InsertItem(list, 0, "Visible", 20, 20);
+                    InsertItem(list, 1, "Hidden", 120, 20);
+                    InsertItem(list, 2, "Last", 220, 20);
+                }
+                Assert.True(SetWindowSubclass(list, observe, 15, 0));
+                using var bridge = new ShellHookBridge(NullLogger<ShellHookBridge>.Instance) { LocalWindowsOnly = true };
+                Assert.True(bridge.TryAttach(new(parent, 0, parent, list, parent, (uint)Environment.ProcessId)));
+                verify(list, bridge, forwarded);
+            }
+            catch (Exception e) { done.TrySetException(e); }
+            finally
+            {
+                if (parent != 0) NativeMethods.DestroyWindow(parent);
+                GC.KeepAlive(observe);
+            }
+            done.TrySetResult();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return done.Task;
+    }
+
+    private delegate nint SubclassProc(nint hwnd, uint message, nint wParam, nint lParam, nuint id, nuint data);
+    [DllImport("comctl32.dll")] private static extern bool SetWindowSubclass(nint hwnd, SubclassProc callback, nuint id, nuint data);
+    [DllImport("comctl32.dll")] private static extern nint DefSubclassProc(nint hwnd, uint msg, nint wParam, nint lParam);
 
     private static void PrintToMemoryDc(nint window, int width, int height)
     {

@@ -186,6 +186,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         if (!_shellHookEventsWired)
         {
             _shellHookEventsWired = true;
+            _shellHook.IsBackground = IsQuickHideBackground;
             _shellHook.QuickHideRequested += () => QuickHideRequested?.Invoke();
             _shellHook.FenceWheelScrolled += OnShellHookWheel;
         }
@@ -336,9 +337,30 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     {
         _icons = icons;
     }
+    private bool IsQuickHideBackground(int x, int y)
+    {
+        if (!InteractionEnabled || HasActiveInteraction || Handles is not { } handles || !_shellHook.IsAttachedTo(handles))
+            return false;
+        using var dpi = new DesktopDpiScope(_dpiContext);
+        var point = new NativeMethods.Point(x, y);
+        if (!NativeMethods.ClientToScreen(handles.IconList, ref point)) return false;
+        var target = NativeMethods.WindowFromPoint(point);
+        if (target != handles.IconList && target != handles.DefView) return false;
+        if (QuickHideActive) return true;
+        // The native clip describes the content only. Include headers, borders and collapsed groups.
+        foreach (var surface in _windows.Values)
+        {
+            if (!OwnWindow(surface.Frame) || !NativeMethods.GetWindowRect(surface.Frame, out var rect) ||
+                (point.X >= rect.Left && point.X < rect.Right && point.Y >= rect.Top && point.Y < rect.Bottom)) return false;
+        }
+        return true;
+    }
+
     public void SetQuickHide(bool hidden)
     {
-        if (QuickHideActive == hidden) return;
+        if (QuickHideActive == hidden || (hidden && !_shellHook.IsAttached)) return;
+        _shellHook.HideAll = hidden;
+        if (hidden && !_shellHook.HideAll) return;
         QuickHideActive = hidden;
         var cmd = hidden ? 0 : 8; // SW_HIDE : SW_SHOWNA
         foreach (var surface in _windows.Values)
@@ -346,7 +368,6 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             if (OwnWindow(surface.Frame)) NativeMethods.ShowWindow(surface.Frame, cmd);
             if (OwnWindow(surface.Background)) NativeMethods.ShowWindow(surface.Background, cmd);
         }
-        _shellHook.HideAll = hidden;
         if (!hidden) EnsureStacking();
         _logger.LogInformation("Desktop Quick-Hide {State}", hidden ? "enabled" : "disabled");
     }

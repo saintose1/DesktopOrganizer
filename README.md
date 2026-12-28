@@ -31,7 +31,7 @@ Windows-приложение для организации настоящих з
 - Скруглённые углы групп, плавная анимация сворачивания/раскрытия с попиксельной обрезкой значков
   внутри рамки Fence (через нативную C++ DLL `DesktopOrganizer.ShellHook.dll` в потоке рабочего стола Explorer).
 - Прокрутка колёсиком мыши внутри компактных групп с индикатором полосы прокрутки.
-- Quick-Hide: двойной клик по пустому месту рабочего стола мгновенно скрывает или возвращает все группы и значки.
+- Quick-Hide переключается двойным кликом по свободному фону. Выберите место вне групп и физических позиций значков, в том числе при показе рабочего стола обратно. Скрытые через ShellHook элементы теряют выделение и фокус. После раскрытия выберите нужные значки заново.
 - Контекстное меню заголовка Fence по ПКМ: свернуть/развернуть, настроить группу, создать новую, удалить.
 - При подключённой `DesktopOrganizer.ShellHook.dll` свёрнутые группы скрываются мгновенно в `NM_CUSTOMDRAW`
   без изменения файлового атрибута `Hidden` и без вспышек при drop (если DLL недоступна, сохраняется
@@ -163,7 +163,7 @@ GitHub используется как **приватный backup исходн�
 ## Архитектура
 
 - `DesktopOrganizer.Core` — immutable models, validation, чистая геометрия и расчёт прокрутки.
-- `DesktopOrganizer.ShellHook` — нативная C++ Win32 DLL (~19 КБ, без внешних рантаймов) для `SetWindowSubclass` на `SHELLDLL_DefView`/`SysListView32`, `NM_CUSTOMDRAW` скрытия/обрезки, скролла и Quick-Hide.
+- `DesktopOrganizer.ShellHook` — нативная C++ Win32 DLL (сборка для x64) для `SetWindowSubclass` на `SHELLDLL_DefView`/`SysListView32`, `NM_CUSTOMDRAW` скрытия/обрезки, скролла и Quick-Hide.
 - `DesktopOrganizer.Infrastructure` — JSON, Windows settings, Win32/Shell COM interop и `ShellHookBridge`.
 - `DesktopOrganizer.App` — WPF/MVVM, DI, presentation, страницы и tray lifecycle.
 - `tests/DesktopOrganizer.Tests` — unit/contract и сквозные нативные `SysListView32` tests.

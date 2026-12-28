@@ -8,7 +8,10 @@ namespace DesktopOrganizer.Infrastructure.Interop;
 
 public readonly record struct ShellHookTelemetry(
     bool Attached, uint CustomDrawPrePaint, uint CustomDrawItemPre, uint CustomDrawSkipped,
-    uint CustomDrawClipped, uint WheelEvents, uint DblClickEvents, uint HitTestsFiltered);
+    uint CustomDrawClipped, uint WheelEvents, uint DblClickEvents, uint HitTestsFiltered)
+{
+    public uint QuickHideAttempts { get; init; }
+}
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]
 public struct FenceClipDescriptor
@@ -41,6 +44,9 @@ public sealed unsafe class ShellHookBridge : IDisposable
     public const byte ItemRuleHidden = 1;
     public const byte ItemRuleClipBase = 2;
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string name);
+    private static readonly uint RefreshMessage = RegisterWindowMessage("DesktopOrganizer.ShellHook.Refresh.v2");
     private const uint WmQuickHide = 0x8000 + 0x101;
     private const uint WmFenceWheel = 0x8000 + 0x102;
     private const uint WmDetached = 0x8000 + 0x103;
@@ -74,6 +80,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
     private Snapshot _snapshot;
     private uint _publication;
 
+    internal Func<int, int, bool>? IsBackground { get; set; }
     public event Action? QuickHideRequested;
     public event Action<int, int>? FenceWheelScrolled;
     public event Action? Detached;
@@ -207,7 +214,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
             if (rule >= ItemRuleClipBase + fences.Length)
                 throw new ArgumentException("Unknown clip index.", nameof(itemRules));
 
-        if (_snapshot.FenceCount != fences.Length || _snapshot.ItemRuleCount != itemRules.Length ||
+        if (_publication == 0 || _snapshot.FenceCount != fences.Length || _snapshot.ItemRuleCount != itemRules.Length ||
             !MemoryMarshal.AsBytes(fences).SequenceEqual(MemoryMarshal.AsBytes(_snapshot.Fences[..fences.Length])) ||
             !itemRules.SequenceEqual(_snapshot.ItemRules[..itemRules.Length]))
         {
@@ -216,6 +223,10 @@ public sealed unsafe class ShellHookBridge : IDisposable
             fences.CopyTo(_snapshot.Fences);
             itemRules.CopyTo(_snapshot.ItemRules);
             Publish();
+            // The desktop thread ignores superseded requests. Selection-only sync never invalidates a frame.
+            if (!repaint && _handles is { } handles && RefreshMessage != 0 &&
+                !NativeMethods.PostMessage(handles.DefView, RefreshMessage, unchecked((nint)_session), (nint)_publication))
+                _logger.LogDebug("Selection sync deferred to next ListView input");
         }
         if (repaint) RequestRepaint();
     }
@@ -261,7 +272,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
             Volatile.Read(ref _state->CustomDrawClipped),
             Volatile.Read(ref _state->WheelEvents),
             Volatile.Read(ref _state->DblClickEvents),
-            Volatile.Read(ref _state->HitTestsFiltered));
+            Volatile.Read(ref _state->HitTestsFiltered)) { QuickHideAttempts = Volatile.Read(ref _state->QuickHideAttempts) };
     }
 
     public void Detach()
@@ -356,7 +367,13 @@ public sealed unsafe class ShellHookBridge : IDisposable
                     return NativeMethods.DefWindowProc(window, message, wParam, lParam);
                 if (bridge._disposed || unchecked((ulong)lParam) != bridge._session) return 0;
                 if (message != WmDetached && (!bridge.IsAttached || (uint)((ulong)wParam >> 32) != bridge._publication)) return 0;
-                if (message == WmQuickHide) { bridge.QuickHideRequested?.Invoke(); return 0; }
+                if (message == WmQuickHide)
+                {
+                    if (bridge.IsBackground?.Invoke(unchecked((short)wParam), unchecked((short)(wParam >> 16))) != false &&
+                        bridge.IsAttached && (uint)((ulong)wParam >> 32) == bridge._publication)
+                        bridge.QuickHideRequested?.Invoke();
+                    return 0;
+                }
                 if (message == WmFenceWheel)
                 {
                     var raw = unchecked((uint)(long)wParam);
@@ -394,6 +411,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
         public uint HitTestsFiltered;
         public uint Error;
         public SnapshotArray Slots;
+        public uint QuickHideAttempts;
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 8)]

@@ -20,7 +20,7 @@ static constexpr uint8_t DO_ITEM_HIDDEN = 1;
 static constexpr uint8_t DO_ITEM_CLIP_BASE = 2; // rule >= 2 => clip to fences[rule - 2]
 
 // Messages posted to hostWindow carry the session in lParam and publication in the high DWORD of wParam.
-static constexpr uint32_t DO_WM_QUICKHIDE    = 0x8000 + 0x101; // WM_APP + 0x101: empty-desktop double-click
+static constexpr uint32_t DO_WM_QUICKHIDE    = 0x8000 + 0x101; // signed client x,y in low DWORD
 static constexpr uint32_t DO_WM_FENCE_WHEEL  = 0x8000 + 0x102; // wParam = fenceIndex | (delta << 16)
 static constexpr uint32_t DO_WM_DETACHED     = 0x8000 + 0x103; // subclass detached
 
@@ -59,9 +59,11 @@ struct DoShellHookState {
 
     volatile uint32_t error;
     DoSnapshot slots[3];
+    volatile uint32_t quickHideAttempts; // v2 tail padding, successful posts use dblClickEvents
 };
 #pragma pack(pop)
 
+static_assert(offsetof(DoShellHookState, quickHideAttempts) == 10876, "telemetry ABI");
 static_assert(sizeof(DoFenceClipRect) == 24, "DoFenceClipRect size mismatch");
 static_assert(sizeof(UINT_PTR) == 8 && sizeof(DoSnapshot) == 3596, "x64 snapshot ABI");
 static_assert(offsetof(DoSnapshot, itemRules) == 1548 && offsetof(DoShellHookState, session) == 24, "header ABI");

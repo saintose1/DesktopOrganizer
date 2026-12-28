@@ -96,7 +96,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private void OnHostEnvironmentChanged() => _surfacesDirty = true;
     private void OnQuickHideRequested()
     {
-        if (_disposed || _phase != PresentationPhase.Idle) return;
+        if (_disposed || _phase != PresentationPhase.Idle || !_interactionAllowed || !_host.ShellHookAttached) return;
         _host.SetQuickHide(!_host.QuickHideActive);
     }
     private void OnFenceWheelScrolled(Guid fenceId, int delta)

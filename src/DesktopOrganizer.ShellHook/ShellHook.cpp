@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <stdint.h>
+#include <initializer_list>
 #include <stdio.h>
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -58,6 +59,7 @@ struct SavedDcEntry {
     HDC hdc;
     int savedDc;
     DWORD_PTR item;
+    unsigned depth;
 };
 constexpr int kMaxDcStack = 4;
 SavedDcEntry g_dcStack[kMaxDcStack]{};
@@ -77,13 +79,13 @@ inline uint32_t LoadAcquire(volatile uint32_t* target) {
 
 void PushClipDc(HDC hdc, int savedDc, DWORD_PTR item) {
     if (g_dcStackDepth < kMaxDcStack) {
-        g_dcStack[g_dcStackDepth++] = { hdc, savedDc, item };
+        g_dcStack[g_dcStackDepth++] = { hdc, savedDc, item, g_depth };
     }
 }
 
-void RestoreClipDc(HDC hdc, bool matchItem, DWORD_PTR item) {
+void RestoreClipDc(HDC hdc, bool matchItem, DWORD_PTR item, unsigned minDepth = g_depth) {
     for (int i = g_dcStackDepth - 1; i >= 0; --i) {
-        if (g_dcStack[i].hdc == hdc && (!matchItem || g_dcStack[i].item == item)) {
+        if (g_dcStack[i].hdc == hdc && g_dcStack[i].depth >= minDepth && (!matchItem || g_dcStack[i].item == item)) {
             RestoreDC(hdc, g_dcStack[i].savedDc);
             for (int j = i; j < g_dcStackDepth - 1; ++j) {
                 g_dcStack[j] = g_dcStack[j + 1];
@@ -232,6 +234,175 @@ bool PassThrough(HWND window, UINT msg, WPARAM wParam, LRESULT& reply) {
     return g_phase != Phase::Attached;
 }
 
+// Selection, drawing and command dispatch must agree on one publication. All ListView
+// sends below are on this UI thread. A nested detach invalidates the proof immediately.
+bool g_syncing = false;
+UINT g_swallowed = 0, g_cancelledUps = 0;
+constexpr UINT kChoice = LVIS_SELECTED | LVIS_FOCUSED;
+
+bool Current(uint32_t revision) {
+    return Active() && revision == g_publication && revision == LoadAcquire(&g_state->published);
+}
+
+bool Selectable(int item) {
+    if (item < 0 || !Active() || g_snapshot.hideAll) return false;
+    if (static_cast<uint32_t>(item) >= g_snapshot.itemRuleCount) return true;
+    const auto rule = g_snapshot.itemRules[item];
+    if (rule < DO_ITEM_CLIP_BASE) return rule == DO_ITEM_NORMAL;
+    const auto clip = g_snapshot.fences[rule - DO_ITEM_CLIP_BASE];
+    RECT rect{ LVIR_ICON, 0, 0, 0 }, client{}, visible{}, bounds{ clip.left, clip.top, clip.right, clip.bottom };
+    if (!SendMessageW(g_iconList, LVM_GETITEMRECT, item, reinterpret_cast<LPARAM>(&rect)) || !Active()) return false;
+    if (IsRectEmpty(&rect)) {
+        rect.left = LVIR_LABEL;
+        if (!SendMessageW(g_iconList, LVM_GETITEMRECT, item, reinterpret_cast<LPARAM>(&rect)) || !Active()) return false;
+    }
+    return GetClientRect(g_iconList, &client) && IntersectRect(&visible, &client, &bounds) &&
+        IntersectRect(&client, &visible, &rect);
+}
+
+bool ChoiceAllowed(int item) {
+    if (!ReadSnapshot(true)) return false;
+    auto revision = g_publication;
+    return Selectable(item) && Current(revision);
+}
+
+struct SelectionGuard {
+    SelectionGuard() { g_syncing = true; }
+    ~SelectionGuard() { g_syncing = false; }
+};
+
+bool SyncSelection(bool command = false) {
+    if (g_syncing || !Active() || !ReadSnapshot(true)) return false;
+    if (!g_snapshot.hideAll && !g_snapshot.itemRuleCount) return Current(g_publication);
+    SelectionGuard guard;
+    const auto revision = g_publication;
+    const HWND list = g_iconList;
+    bool changed = false;
+    LVITEMW clear{};
+    clear.stateMask = kChoice;
+    // Enumerate selected items, then the independent keyboard focus and the Shift range anchor.
+    for (UINT flags : { static_cast<UINT>(LVNI_SELECTED), static_cast<UINT>(LVNI_FOCUSED) }) {
+        int prior = -1;
+        for (;;) {
+            int index = static_cast<int>(SendMessageW(list, LVM_GETNEXTITEM, prior, flags));
+            if (!Current(revision)) return false;
+            if (index < 0) break;
+            if (index <= prior) return false;
+            if (!Selectable(index)) {
+                if (!Current(revision)) return false;
+                changed = true;
+                if (!SendMessageW(list, LVM_SETITEMSTATE, index, reinterpret_cast<LPARAM>(&clear)) ||
+                    !Current(revision) || SendMessageW(list, LVM_GETITEMSTATE, index, kChoice) ||
+                    !Current(revision)) return false;
+            }
+            if (!Current(revision)) return false;
+            if (flags == LVNI_FOCUSED) break;
+            prior = index;
+        }
+    }
+    int mark = static_cast<int>(SendMessageW(list, LVM_GETSELECTIONMARK, 0, 0));
+    if (mark >= 0 && Current(revision) && !Selectable(mark) && Current(revision))
+        SendMessageW(list, LVM_SETSELECTIONMARK, 0, -1);
+    // Never let an action silently operate on a different set after repairing stale selection.
+    return Current(revision) && (!command || (!changed && !g_snapshot.hideAll));
+}
+
+// Keep native navigation unless its immediate destination would be filtered out.
+// Use the ListView's spatial search, including for non-grid and negative coordinates.
+bool NavigatePastHidden(HWND list, WPARAM key) {
+    if (!g_snapshot.itemRuleCount) return false;
+    UINT direction = 0;
+    switch (key) {
+        case VK_LEFT: direction = LVNI_TOLEFT; break;
+        case VK_RIGHT: direction = LVNI_TORIGHT; break;
+        case VK_UP: direction = LVNI_ABOVE; break;
+        case VK_DOWN: direction = LVNI_BELOW; break;
+        case VK_HOME:
+        case VK_END: break;
+        default: return false;
+    }
+    const auto revision = g_publication;
+    const int count = static_cast<int>(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0));
+    if (!Current(revision) || count <= 0) return true;
+    const int focused = static_cast<int>(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_FOCUSED));
+    if (direction && focused < 0) return false;
+    int target = focused;
+    bool skipped = false;
+    for (int step = 0; step < count && Current(revision); ++step) {
+        int next = direction ? static_cast<int>(SendMessageW(list, LVM_GETNEXTITEM, target, direction)) :
+            (key == VK_HOME ? step : count - 1 - step);
+        if (!Current(revision) || next < 0 || next >= count) return skipped;
+        target = next;
+        if (Selectable(target)) break;
+        skipped = true;
+    }
+    if (!skipped) return false;
+    if (!Current(revision) || !ChoiceAllowed(target)) return true;
+    SelectionGuard guard;
+    const bool shift = GetKeyState(VK_SHIFT) < 0;
+    const bool control = GetKeyState(VK_CONTROL) < 0;
+    int anchor = static_cast<int>(SendMessageW(list, LVM_GETSELECTIONMARK, 0, 0));
+    if (anchor < 0 || anchor >= count) anchor = focused < 0 ? target : focused;
+    auto set = [&](int item, UINT mask, UINT state) {
+        LVITEMW value{};
+        value.stateMask = mask;
+        value.state = state;
+        if (Current(revision))
+            SendMessageW(list, LVM_SETITEMSTATE, item, reinterpret_cast<LPARAM>(&value));
+    };
+    if (!control) set(-1, LVIS_SELECTED, 0);
+    if (shift) {
+        const int increment = anchor < target ? 1 : -1;
+        for (int i = anchor; i != target && Current(revision); i += increment)
+            if (Selectable(i)) set(i, LVIS_SELECTED, LVIS_SELECTED);
+    }
+    const UINT state = control && !shift ? LVIS_FOCUSED : kChoice;
+    set(target, state, state);
+    if (Current(revision)) SendMessageW(list, LVM_SETSELECTIONMARK, 0, shift ? anchor : target);
+    return true;
+}
+
+bool ActionKey(WPARAM key) {
+    return key == VK_DELETE || key == VK_RETURN || key == VK_F2 || key == VK_APPS ||
+        key == VK_F10 || (GetKeyState(VK_CONTROL) < 0 && (key == 'X' || key == 'C'));
+}
+
+bool BlockNotification(NMHDR* hdr) {
+    if (hdr->hwndFrom != g_iconList) return false;
+    switch (hdr->code) {
+        case LVN_ITEMCHANGING: {
+            auto* change = reinterpret_cast<NMLISTVIEW*>(hdr);
+            return change->iItem >= 0 && (change->uChanged & LVIF_STATE) &&
+                (change->uNewState & ~change->uOldState & kChoice) && !ChoiceAllowed(change->iItem);
+        }
+        case LVN_ITEMCHANGED: {
+            auto* change = reinterpret_cast<NMLISTVIEW*>(hdr);
+            if (!g_syncing && (change->uChanged & LVIF_STATE) && (change->uNewState & ~change->uOldState & kChoice) &&
+                (change->iItem < 0 || !ChoiceAllowed(change->iItem))) {
+                SyncSelection();
+                if (change->iItem >= 0) return true; // do not forward a stale positive selection
+            }
+            break;
+        }
+        case LVN_ODSTATECHANGED:
+            if (!g_syncing) SyncSelection();
+            break;
+        case LVN_BEGINLABELEDITA:
+        case LVN_BEGINLABELEDITW:
+            return !SyncSelection(true) || !ChoiceAllowed(reinterpret_cast<NMLVDISPINFOW*>(hdr)->item.iItem);
+        case LVN_ITEMACTIVATE:
+        case NM_DBLCLK: {
+            int item = reinterpret_cast<NMITEMACTIVATE*>(hdr)->iItem;
+            return !SyncSelection(true) || (item >= 0 && !ChoiceAllowed(item));
+        }
+        case NM_RETURN:
+            return !SyncSelection(true);
+        case LVN_KEYDOWN:
+            return ActionKey(reinterpret_cast<NMLVKEYDOWN*>(hdr)->wVKey) && !SyncSelection(true);
+    }
+    return false;
+}
+
 LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
     (void)uIdSubclass;
     SubclassCallGuard callGuard;
@@ -241,6 +412,9 @@ LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
     if (msg == g_msgRefresh) {
         if (wParam != g_life->session || !Active()) return 0;
+        if (lParam != 0 && static_cast<uint32_t>(lParam) != LoadAcquire(&g_state->published)) return 0;
+        SyncSelection();
+        if (lParam != 0 || !Active()) return 1;
         if (g_iconList && IsWindow(g_iconList)) {
             InvalidateRect(g_iconList, nullptr, TRUE);
             UpdateWindow(g_iconList);
@@ -248,8 +422,12 @@ LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         return 1;
     }
 
+    if ((msg == WM_COMMAND || (msg == WM_CONTEXTMENU && lParam == -1) ||
+        ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && ActionKey(wParam))) && !SyncSelection(true)) return 0;
+    if (msg == WM_CONTEXTMENU && lParam != -1 && !SyncSelection()) return 0;
     if (msg == WM_NOTIFY && lParam != 0) {
         auto* hdr = reinterpret_cast<NMHDR*>(lParam);
+        if (BlockNotification(hdr)) return TRUE;
         if (hdr->hwndFrom == g_iconList && hdr->code == static_cast<UINT>(NM_CUSTOMDRAW)) {
             if (!Active()) {
                 return DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -292,9 +470,13 @@ LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                             AtomicInc(&g_state->customDrawSkipped);
                             return CDRF_SKIPDEFAULT;
                         }
-                        int saved = SaveDC(cd->nmcd.hdc);
-                        if (saved != 0) {
-                            IntersectClipRect(cd->nmcd.hdc, clip.left, clip.top, clip.right, clip.bottom);
+                    if (g_dcStackDepth == kMaxDcStack) return CDRF_SKIPDEFAULT;
+                    int saved = SaveDC(cd->nmcd.hdc);
+                    if (saved != 0) {
+                        if (IntersectClipRect(cd->nmcd.hdc, clip.left, clip.top, clip.right, clip.bottom) == ERROR) {
+                            RestoreDC(cd->nmcd.hdc, saved);
+                            return CDRF_SKIPDEFAULT;
+                        }
                             PushClipDc(cd->nmcd.hdc, saved, cd->nmcd.dwItemSpec);
                             AtomicInc(&g_state->customDrawClipped);
                             LRESULT base = DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -303,7 +485,8 @@ LRESULT CALLBACK DefViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                                 return base;
                             }
                             return base | CDRF_NOTIFYPOSTPAINT;
-                        }
+                    }
+                    return CDRF_SKIPDEFAULT;
                     }
                     break;
                 }
@@ -352,11 +535,17 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return reply == -1 ? DefSubclassProc(hwnd, msg, wParam, lParam) : reply;
 
     if (Active()) {
+        if (msg == WM_PRINTCLIENT || msg == WM_PRINT) {
+            LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+            // The caller still owns this DC even if the nested renderer omitted its post-paint.
+            RestoreClipDc(reinterpret_cast<HDC>(wParam), false, 0, g_depth + 1);
+            return result;
+        }
         if (msg == LVM_HITTEST || msg == LVM_SUBITEMHITTEST) {
             LRESULT hit = DefSubclassProc(hwnd, msg, wParam, lParam);
             if (Active() && hit >= 0 && lParam != 0) {
                 auto* info = reinterpret_cast<LVHITTESTINFO*>(lParam);
-                if (ShouldSuppressItemAtPoint(static_cast<int>(hit), info->pt.x, info->pt.y)) {
+                if (!ChoiceAllowed(static_cast<int>(hit)) || ShouldSuppressItemAtPoint(static_cast<int>(hit), info->pt.x, info->pt.y)) {
                     AtomicInc(&g_state->hitTestsFiltered);
                     info->iItem = -1;
                     info->flags = LVHT_NOWHERE;
@@ -366,61 +555,80 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return hit;
         }
 
-        if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) {
-            int x = static_cast<short>(LOWORD(lParam));
-            int y = static_cast<short>(HIWORD(lParam));
-            LVHITTESTINFO ht{};
-            ht.pt.x = x;
-            ht.pt.y = y;
-            LRESULT hit = DefSubclassProc(hwnd, LVM_HITTEST, 0, reinterpret_cast<LPARAM>(&ht));
-            if (!Active()) return DefSubclassProc(hwnd, msg, wParam, lParam);
-            if (hit >= 0 && ShouldSuppressItemAtPoint(static_cast<int>(hit), x, y)) {
-                AtomicInc(&g_state->hitTestsFiltered);
-                if (msg == WM_LBUTTONDOWN) {
-                    // Clear selection without activating the hidden/clipped item; keep double-click chain intact.
-                    LVITEMW item{};
-                    item.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
-                    item.state = 0;
-                    DefSubclassProc(hwnd, LVM_SETITEMSTATE, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(&item));
-                    if (Active()) SetFocus(hwnd);
-                }
+        if (msg == WM_CANCELMODE || msg == WM_CAPTURECHANGED || msg == WM_KILLFOCUS) {
+            // Capture can return before release. Eat only the orphan UP, never a new press.
+            g_cancelledUps |= g_swallowed;
+            g_swallowed = 0;
+        }
+        if (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP) {
+            const UINT button = msg == WM_LBUTTONUP ? MK_LBUTTON : MK_RBUTTON;
+            if ((g_swallowed | g_cancelledUps) & button) {
+                g_cancelledUps &= ~button;
+                g_swallowed &= ~button;
                 return 0;
             }
         }
-
-        if (msg == WM_LBUTTONDBLCLK) {
-            int x = static_cast<short>(LOWORD(lParam));
-            int y = static_cast<short>(HIWORD(lParam));
-            LVHITTESTINFO ht{};
-            ht.pt.x = x;
-            ht.pt.y = y;
-            LRESULT hit = DefSubclassProc(hwnd, LVM_HITTEST, 0, reinterpret_cast<LPARAM>(&ht));
+        if (msg == WM_MOUSEMOVE && (g_swallowed & wParam)) return 0;
+        if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDBLCLK) {
+            const UINT button = (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) ? MK_LBUTTON : MK_RBUTTON;
+            g_swallowed &= ~button;
+            g_cancelledUps &= ~button;
+            LVHITTESTINFO hit{};
+            hit.pt = { static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
+            const int item = static_cast<int>(DefSubclassProc(hwnd, LVM_HITTEST, 0, reinterpret_cast<LPARAM>(&hit)));
             if (!Active()) return DefSubclassProc(hwnd, msg, wParam, lParam);
-            bool onVisibleIcon = (hit >= 0) && !ShouldSuppressItemAtPoint(static_cast<int>(hit), x, y);
-            if (!onVisibleIcon) {
-                // Only toggle Quick-Hide if the double-click is outside any visible Fence content area.
-                bool insideFence = false;
-                bool hideAll = false;
-                uint32_t fenceCount = 0;
-                DoFenceClipRect fences[DO_MAX_FENCES];
-                if (TrySnapshotFences(hideAll, fenceCount, fences) && !hideAll) {
-                    for (uint32_t i = 0; i < fenceCount; ++i) {
-                        if ((fences[i].flags & DO_FENCE_FLAG_COLLAPSED) == 0 &&
-                            PointInRect(fences[i], x, y)) {
-                            insideFence = true;
-                            break;
-                        }
-                    }
+            const bool known = ReadSnapshot(true);
+            const auto revision = g_publication;
+            if (item >= 0 && (!known || ShouldSuppressItemAtPoint(item, hit.pt.x, hit.pt.y) ||
+                !Selectable(item) || !Current(revision))) {
+                if (Active()) {
+                    AtomicInc(&g_state->hitTestsFiltered);
+                    g_swallowed |= button;
+                    SyncSelection();
                 }
-                if (!insideFence) {
-                    HWND host = g_life->host;
-                    if (Active()) {
+                return 0;
+            }
+            if (msg == WM_LBUTTONDBLCLK && item == -1 && hit.flags == LVHT_NOWHERE &&
+                known && revision && Current(revision)) {
+                RECT client{};
+                bool background = GetClientRect(hwnd, &client) && PtInRect(&client, hit.pt);
+                if (!g_snapshot.hideAll) {
+                    for (uint32_t i = 0; i < g_snapshot.fenceCount && background; ++i)
+                        background = !PointInRect(g_snapshot.fences[i], hit.pt.x, hit.pt.y);
+                }
+                if (background && Current(revision)) {
+                    AtomicInc(&g_state->quickHideAttempts);
+                    const WPARAM point = static_cast<uint32_t>(lParam);
+                    if (PostMessageW(g_life->host, DO_WM_QUICKHIDE, (static_cast<WPARAM>(revision) << 32) | point,
+                        static_cast<LPARAM>(g_life->session))) {
                         AtomicInc(&g_state->dblClickEvents);
-                        PostMessageW(host, DO_WM_QUICKHIDE, static_cast<WPARAM>(g_publication) << 32, static_cast<LPARAM>(g_life->session));
+                        g_swallowed |= button;
                         return 0;
                     }
                 }
             }
+        }
+
+        const bool keyboard = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_CHAR || msg == WM_SYSCHAR;
+        const bool command = msg == WM_COMMAND || (msg == WM_CONTEXTMENU && lParam == -1);
+        if (msg == WM_CONTEXTMENU && !command && !SyncSelection()) return 0;
+        const bool edit = msg == LVM_EDITLABELW || msg == LVM_EDITLABELA;
+        if (command || edit) {
+            if (!SyncSelection(true) || (edit && !ChoiceAllowed(static_cast<int>(wParam)))) return 0;
+        }
+        if (keyboard) {
+            const bool action = (msg == WM_CHAR || msg == WM_SYSCHAR) ? wParam == VK_RETURN : ActionKey(wParam);
+            if (!SyncSelection(action) || g_snapshot.hideAll) return 0;
+            if (msg == WM_KEYDOWN && NavigatePastHidden(hwnd, wParam)) {
+                if (Active()) SyncSelection();
+                return 0;
+            }
+        }
+        if (!g_syncing && (keyboard || msg == LVM_SETITEMSTATE || msg == LVM_SETITEMW || msg == LVM_SETITEMA ||
+            msg == LVM_SETSELECTIONMARK || msg == WM_SETFOCUS || msg == WM_LBUTTONUP || msg == WM_RBUTTONUP)) {
+            LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+            if (Active()) SyncSelection();
+            return result;
         }
 
         if (msg == WM_MOUSEWHEEL) {
@@ -470,6 +678,7 @@ void FinishClose() {
     g_shmHandle = nullptr;
     g_defView = g_iconList = nullptr;
     g_dcStackDepth = 0;
+    g_swallowed = g_cancelledUps = 0;
     g_life = nullptr;
     g_phase = Phase::Detached;
     InterlockedExchange(&g_ownerThread, 0);
