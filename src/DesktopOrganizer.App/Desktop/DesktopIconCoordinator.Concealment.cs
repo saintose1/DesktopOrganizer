@@ -33,7 +33,7 @@ public sealed partial class DesktopIconCoordinator
         var concealed = ConcealedIds();
         // When the native in-process ShellHook is attached, collapsed icons are hidden instantly in NM_CUSTOMDRAW
         // with zero drop flash and zero 650 ms Explorer reload — never touch FileAttributes.Hidden; reveal any legacy leftovers.
-        if (_host.ShellHookAttached)
+        if (_host.CanClip)
         {
             if (concealed.Count != 0)
             {
@@ -71,7 +71,7 @@ public sealed partial class DesktopIconCoordinator
     }
     private async Task ConcealParkedNowAsync()
     {
-        if (_host.ShellHookAttached || _concealment is null || _monitors.Count == 0 || InteractionActive || !Enabled || _disposed || IsStopping) return;
+        if (_host.CanClip || _concealment is null || _monitors.Count == 0 || InteractionActive || !Enabled || _disposed || IsStopping) return;
         try
         {
             var concealed = ConcealedIds();
@@ -87,7 +87,7 @@ public sealed partial class DesktopIconCoordinator
         foreach (var fence in _fences)
             foreach (var icon in fence.Icons)
                 if (FenceIconLayout.IdentityComparer.Equals(icon.StableId, id))
-                    return fence.IsCollapsed ? null : IconPlacement.Normal(fence, icon);
+                    return fence.IsCollapsed ? null : IconPlacement.Normal(fence, icon, GetScrollOffset(fence.Id));
         foreach (var target in _recovery)
             if (FenceIconLayout.IdentityComparer.Equals(target.StableId, id)) return target.Position;
         return null;

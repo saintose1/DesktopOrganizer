@@ -100,7 +100,7 @@ internal sealed class DesktopFenceInput(Win32DesktopHost host, nint window)
         if (_gesture == FenceHit.Header && (NativeMethods.GetAsyncKeyState(0x12) & 0x8000) == 0)
             next = FenceInteractionGeometry.KeepHeaderAccessible(FenceSnapping.Snap(next,
                 FenceInteractionGeometry.VisibleHeight(next, _gestureScale), _neighbours, _monitors, _gestureScale), _gestureScale, _monitors);
-        next = FenceIconLayout.ConstrainResize(next, _original, _gesture, _metrics, _gestureScale, allowScroll: host.ShellHookAttached);
+        next = FenceIconLayout.ConstrainResize(next, _original, _gesture, _metrics, _gestureScale, allowScroll: host.CanClip);
         if (next != Fence) host.NotifyInteraction(new(next, InteractionPhase.Preview) { Hit = _gesture });
     }
 

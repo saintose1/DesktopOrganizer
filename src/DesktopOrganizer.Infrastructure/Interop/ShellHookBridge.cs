@@ -199,7 +199,10 @@ public sealed unsafe class ShellHookBridge : IDisposable
         }
     }
 
-    public void UpdateState(ReadOnlySpan<FenceClipDescriptor> fences, ReadOnlySpan<byte> itemRules, bool repaint = false)
+    public void UpdateState(ReadOnlySpan<FenceClipDescriptor> fences, ReadOnlySpan<byte> itemRules, bool repaint = false) =>
+        UpdateState(fences, itemRules, repaint, false);
+
+    internal void UpdateState(ReadOnlySpan<FenceClipDescriptor> fences, ReadOnlySpan<byte> itemRules, bool repaint, bool routingChanged)
     {
         if (!IsAttached) return;
         VerifyWriter();
@@ -214,7 +217,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
             if (rule >= ItemRuleClipBase + fences.Length)
                 throw new ArgumentException("Unknown clip index.", nameof(itemRules));
 
-        if (_publication == 0 || _snapshot.FenceCount != fences.Length || _snapshot.ItemRuleCount != itemRules.Length ||
+        if (routingChanged || _publication == 0 || _snapshot.FenceCount != fences.Length || _snapshot.ItemRuleCount != itemRules.Length ||
             !MemoryMarshal.AsBytes(fences).SequenceEqual(MemoryMarshal.AsBytes(_snapshot.Fences[..fences.Length])) ||
             !itemRules.SequenceEqual(_snapshot.ItemRules[..itemRules.Length]))
         {

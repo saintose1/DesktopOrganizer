@@ -235,6 +235,7 @@ public static class Texts
         ["Включено: значки скрываются сразу после сворачивания. Выключено: пока курсор остаётся на заголовке, группу можно быстро раскрыть повторно."] =
             "On: icons are hidden when the group collapses. Off: the group can reopen quickly while the pointer stays on its title bar.",
         // Tray and lifetime
+        ["Превышен лимит прокрутки. Группы развёрнуты по высоте содержимого."] = "Scrolling capacity exceeded. Groups now fit their contents.",
         ["Отменить быстрое скрытие"] = "Undo Quick-Hide",
         ["Открыть DesktopOrganizer"] = "Open DesktopOrganizer",
         ["Выход"] = "Exit",

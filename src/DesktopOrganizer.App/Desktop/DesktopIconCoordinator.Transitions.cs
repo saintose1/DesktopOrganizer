@@ -73,7 +73,7 @@ public sealed partial class DesktopIconCoordinator
             ObjectDisposedException.ThrowIf(_disposed || _owner._disposed, this);
             if (_owner._host.ExplorerGeneration != _generation) throw new OperationCanceledException("Explorer changed.");
             if (_parkingFinished) { present(); return; }
-            var nativeClip = _owner._host.ShellHookAttached;
+            var nativeClip = _owner._host.CanClip;
             _plan.Fill(frame.EasedProgress, false, _group, content, nativeClipping: nativeClip);
             var finishParking = _plan.CanFinishParking(_group);
             var completes = frame.Progress >= 1 || finishParking;

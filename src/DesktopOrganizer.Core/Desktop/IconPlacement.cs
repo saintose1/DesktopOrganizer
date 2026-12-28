@@ -39,11 +39,15 @@ public static class IconPlacement
         .SelectMany(f => f.Icons.Select(i => new DesktopIconTarget(i.StableId, Normal(f, i)))).ToArray();
 
     public static IReadOnlyList<DesktopIconTarget> ChangedFenceTargets(IReadOnlyList<Fence> before, IReadOnlyList<Fence> after,
-        IReadOnlyList<DesktopArea> monitors, IconGridMetrics metrics, IReadOnlyDictionary<Guid, double>? scrollOffsets = null)
+        IReadOnlyList<DesktopArea> monitors, IconGridMetrics metrics, IReadOnlyDictionary<Guid, double>? scrollOffsets = null,
+        IReadOnlyDictionary<Guid, double>? scales = null)
     {
         var affected = after.Where(f => !before.Any(old => old.Id == f.Id && old.X == f.X && old.Y == f.Y &&
             old.Width == f.Width && old.Height == f.Height && old.IsCollapsed == f.IsCollapsed && old.Icons.SequenceEqual(f.Icons)))
             .SelectMany(f => f.Icons).Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
+        if (scrollOffsets is { Count: > 0 } && scales is not null)
+            scrollOffsets = after.Where(f => scrollOffsets.ContainsKey(f.Id)).ToDictionary(f => f.Id,
+                f => FenceScrollGeometry.Clamp(scrollOffsets[f.Id], f, metrics, scales[f.Id]));
         return Targets(after, monitors, metrics, scrollOffsets: scrollOffsets).Where(t => affected.Contains(t.StableId)).ToArray();
     }
     public static IReadOnlyList<DesktopIconTarget> ReturnPositions(IReadOnlyList<Fence> fences) => fences

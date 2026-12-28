@@ -664,9 +664,9 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         // Check in reverse order so top-most Fence wins on overlap:
                         for (int i = static_cast<int>(fenceCount) - 1; i >= 0; --i) {
                             const auto& f = fences[i];
-                            if ((f.flags & DO_FENCE_FLAG_COLLAPSED) == 0 &&
-                                (f.flags & DO_FENCE_FLAG_SCROLLABLE) != 0 &&
-                                PointInRect(f, client.x, client.y)) {
+                        if ((f.flags & DO_FENCE_FLAG_COLLAPSED) != 0 || !PointInRect(f, client.x, client.y)) continue;
+                        if ((f.flags & DO_FENCE_FLAG_SCROLLABLE) == 0 || !GET_WHEEL_DELTA_WPARAM(wParam)) break;
+                        {
                                 HWND host = g_life->host;
                                 if (Active()) {
                                     short delta = GET_WHEEL_DELTA_WPARAM(wParam);

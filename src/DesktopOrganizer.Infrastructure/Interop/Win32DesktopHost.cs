@@ -34,6 +34,19 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     internal long InventoryGeneration { get; private set; }
     internal long ExplorerGeneration { get; private set; }
     public bool ShellHookAttached => _attached && _shellHook.IsAttached;
+    internal bool CanClip => ShellHookAttached && !CapacityExceeded;
+    internal bool CapacityExceeded { get; private set; }
+    private int _inventorySize;
+    internal bool ConfigureLayout(int fenceCount, int? inventorySize = null)
+    {
+        if (inventorySize.HasValue) _inventorySize = inventorySize.Value;
+        bool overflow = fenceCount > ShellHookBridge.MaxFences || _inventorySize > ShellHookBridge.MaxItems;
+        if (CapacityExceeded == overflow) return false;
+        CapacityExceeded = overflow;
+        _hookFenceCount = 0;
+        if (overflow) _shellHook.UpdateState([], [], repaint: true);
+        return true;
+    }
     internal bool InventoryValid => _verified != null;
     internal void InvalidateInventory()
     {
@@ -432,7 +445,14 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         (Fence Fence, double Scale)? preview = null)
     {
         if (!ShellHookAttached || Handles is null || _verified is null) return;
-        var count = Math.Min(fences.Count, ShellHookBridge.MaxFences);
+        var count = fences.Count;
+        if (CapacityExceeded || count > ShellHookBridge.MaxFences)
+        {
+            _hookFenceCount = 0;
+            _shellHook.UpdateState([], [], repaint);
+            return;
+        }
+        var routingChanged = _hookFenceCount != count;
         Span<FenceClipDescriptor> descriptors = stackalloc FenceClipDescriptor[count];
         Span<byte> rules = stackalloc byte[ShellHookBridge.MaxItems];
         rules.Clear();
@@ -444,6 +464,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             var fence = fences[i];
             var moving = preview.HasValue && preview.Value.Fence.Id == fence.Id;
             if (moving) fence = preview!.Value.Fence;
+            routingChanged |= _hookFenceIds[i] != fence.Id;
             _hookFenceIds[i] = fence.Id;
             var scale = moving ? preview!.Value.Scale : GetScale(fence);
             var animating = animatedHeight is { } anim && anim.Id == fence.Id;
@@ -469,17 +490,17 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
                 if (!matched.TryGetValue(assigned.StableId, out var icon)) continue;
                 if (!Verified(icon)) { InvalidateInventory(); OnIconsChanged(); return; }
                 var idx = icon.Index;
-                if ((uint)idx >= ShellHookBridge.MaxItems) continue;
+                if ((uint)idx >= ShellHookBridge.MaxItems) { InvalidateInventory(); OnIconsChanged(); return; }
                 // The live item rect can move during the Shell call. Both paint and input intersect it with this clip.
                 rules[idx] = rule;
                 if (idx > maxIndex) maxIndex = idx;
             }
         }
-        _shellHook.UpdateState(descriptors, maxIndex >= 0 ? rules[..(maxIndex + 1)] : [], repaint);
+        _shellHook.UpdateState(descriptors, maxIndex >= 0 ? rules[..(maxIndex + 1)] : [], repaint, routingChanged);
     }
     private void OnShellHookWheel(int fenceIndex, int delta)
     {
-        if (ShellHookAttached && _verified != null && fenceIndex >= 0 && fenceIndex < _hookFenceCount)
+        if (CanClip && _verified != null && fenceIndex >= 0 && fenceIndex < _hookFenceCount)
             FenceWheelScrolled?.Invoke(_hookFenceIds[fenceIndex], delta);
     }
     internal void ShowFenceContextMenu(Fence fence, NativeMethods.Point pointer)
@@ -545,48 +566,58 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             }
         }
     }
+    // Last model entry is topmost for drop, wheel and both window layers.
+    private Guid[] _order = [];
+    internal void SetStackOrder(IReadOnlyList<Fence> fences)
+    {
+        if (_order.Length == fences.Count && _order.SequenceEqual(fences.Select(f => f.Id))) return;
+        _order = fences.Select(f => f.Id).ToArray();
+        _stackingDirty = true;
+    }
     public void EnsureStacking()
     {
         if (Handles is null) return;
         var listSeen = false;
-        var misplacedFrames = new HashSet<nint>();
-        var misplacedBodies = new HashSet<nint>();
+        var ordered = _order.Length == 0 ? _windows.Values.ToArray() :
+            _order.Where(_windows.ContainsKey).Select(id => _windows[id]).ToArray();
+        int frame = ordered.Length, body = ordered.Length;
+        bool framesWrong = false, bodiesWrong = false;
         var iconLayer = Handles.IconList;
         for (var sibling = NativeMethods.GetWindow(SurfaceParent, 5); sibling != 0; sibling = NativeMethods.GetWindow(sibling, 2))
         {
             if (sibling == iconLayer) listSeen = true;
             if (PaintSurfaces.TryGetValue(sibling, out var surface))
             {
-                if (sibling == surface.Frame && listSeen) misplacedFrames.Add(sibling);
-                if (sibling == surface.Background && !listSeen) misplacedBodies.Add(sibling);
+                if (sibling == surface.Frame && (listSeen || --frame < 0 || ordered[frame] != surface)) framesWrong = true;
+                if (sibling == surface.Background && (!listSeen || --body < 0 || ordered[body] != surface)) bodiesWrong = true;
             }
         }
         _stackingDirty = false;
-        var count = misplacedFrames.Count + misplacedBodies.Count;
+        var count = (framesWrong ? ordered.Length : 0) + (bodiesWrong ? ordered.Length : 0);
         if (count == 0) return;
         var batch = NativeMethods.BeginDeferWindowPos(count);
         if (batch == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         // A ListView focus/reorder must not also reorder every already-correct body HWND.
         // Cached layered images are composed in the new order without a GDI erase/repaint cascade.
         const uint flags = 0x21B; // NOMOVE | NOSIZE | NOACTIVATE | NOREDRAW | NOOWNERZORDER
-        foreach (var surface in _windows.Values)
+        foreach (var surface in ordered)
         {
-            if (misplacedBodies.Contains(surface.Background) && OwnWindow(surface.Background))
+            if (bodiesWrong && OwnWindow(surface.Background))
                 batch = NativeMethods.DeferWindowPos(batch, surface.Background, iconLayer, 0, 0, 0, 0, flags);
             if (batch == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         }
         nint above = 0;
-        foreach (var surface in _windows.Values.Reverse())
+        foreach (var surface in ordered.Reverse())
         {
             if (!OwnWindow(surface.Frame)) continue;
-            if (misplacedFrames.Contains(surface.Frame))
+            if (framesWrong)
                 batch = NativeMethods.DeferWindowPos(batch, surface.Frame, above, 0, 0, 0, 0, flags);
             if (batch == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
             above = surface.Frame;
         }
         Check(NativeMethods.EndDeferWindowPos(batch));
-        Trace.Mark("Stacking.corrected.frames", misplacedFrames.Count);
-        Trace.Mark("Stacking.corrected.bodies", misplacedBodies.Count);
+        Trace.Mark("Stacking.corrected.frames", framesWrong ? ordered.Length : 0);
+        Trace.Mark("Stacking.corrected.bodies", bodiesWrong ? ordered.Length : 0);
     }
     /// <summary>Finish the single Explorer dirty-region repaint following a surface/icon presentation.</summary>
     public void FlushPainting()

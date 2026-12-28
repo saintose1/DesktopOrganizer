@@ -51,11 +51,12 @@ public static class FenceIconLayout
                 12 * scale + i % columns * Math.Max(metrics.StepX, metrics.ItemWidth) - metrics.BoundsOffsetX,
                 (FenceInteractionGeometry.HeaderHeight + 8) * scale + i / columns * Math.Max(metrics.StepY, metrics.ItemHeight) - metrics.BoundsOffsetY);
         }
+        if (width == fence.Width && height == fence.Height && fence.Icons.SequenceEqual(assignments)) return fence;
         return fence.WithBounds(fence.X, fence.Y, width, height).WithIcons(assignments);
     }
 
     public static IReadOnlyList<Fence> ApplyMovedIcons(IReadOnlyList<Fence> fences, IReadOnlyList<DesktopIcon> moved,
-        IconGridMetrics metrics, Func<Fence, double> scaleFor)
+        IconGridMetrics metrics, Func<Fence, double> scaleFor, bool allowScroll = false)
     {
         var groups = fences.ToArray();
         foreach (var icon in moved)
@@ -72,9 +73,9 @@ public static class FenceIconLayout
                 if (had && i == target) continue;
                 var remaining = groups[i].Icons.Where(a => !IdentityComparer.Equals(a.StableId, icon.StableId));
                 groups[i] = groups[i].WithIcons(i == target ? remaining.Append(new(icon.StableId, icon.DisplayName, 0, 0)) : remaining);
-                groups[i] = Arrange(groups[i], metrics, scaleFor(groups[i]));
+                groups[i] = Arrange(groups[i], metrics, scaleFor(groups[i]), allowScroll);
             }
-            if (target >= 0) groups[target] = Arrange(groups[target], metrics, scaleFor(groups[target]));
+            if (target >= 0) groups[target] = Arrange(groups[target], metrics, scaleFor(groups[target]), allowScroll);
         }
         return groups;
     }
@@ -91,7 +92,7 @@ public static class FenceIconLayout
 
     /// <summary>Only confirmed missing identities are removed; native rename pairs preserve ownership and offsets.</summary>
     public static IReadOnlyList<Fence> ReconcileMembership(IReadOnlyList<Fence> fences, DesktopIconSnapshot snapshot,
-        IReadOnlySet<string> missing, IReadOnlyDictionary<string, string> renames, Func<Fence, double> scaleFor)
+        IReadOnlySet<string> missing, IReadOnlyDictionary<string, string> renames, Func<Fence, double> scaleFor, bool allowScroll = false)
     {
         if (!snapshot.Connected || snapshot.Error is not null) return fences;
         var present = Match(snapshot.Icons);
@@ -115,7 +116,7 @@ public static class FenceIconLayout
             }
             if (fence.Icons.SequenceEqual(remaining)) return fence;
             var changed = fence.WithIcons(remaining);
-            return remaining.Count == fence.Icons.Length ? changed : Arrange(changed, snapshot.Metrics, scaleFor(fence));
+            return remaining.Count == fence.Icons.Length ? changed : Arrange(changed, snapshot.Metrics, scaleFor(fence), allowScroll);
         }).ToArray();
     }
 
@@ -125,7 +126,7 @@ public static class FenceIconLayout
 
     /// <summary>One target for the entire captured Shell selection, regardless of individual final item bounds.</summary>
     public static IReadOnlyList<Fence> ApplyGroupDrop(IReadOnlyList<Fence> fences, ExplorerDrop drop,
-        IReadOnlyList<DesktopIcon> finalIcons, IconGridMetrics metrics, Func<Fence, double> scaleFor)
+        IReadOnlyList<DesktopIcon> finalIcons, IconGridMetrics metrics, Func<Fence, double> scaleFor, bool allowScroll = false)
     {
         if (!drop.DesktopTarget) return fences;
         var matched = Match(finalIcons);
@@ -143,7 +144,7 @@ public static class FenceIconLayout
                 foreach (var id in drop.DraggedIds.Distinct(IdentityComparer))
                     if (matched.TryGetValue(id, out var icon) && existing.Add(id)) remaining.Add(new(id, icon.DisplayName, 0, 0));
             }
-            return fence.Icons.SequenceEqual(remaining) && fence.Id != target?.Id ? fence : Arrange(fence.WithIcons(remaining), metrics, scaleFor(fence));
+            return fence.Icons.SequenceEqual(remaining) && fence.Id != target?.Id ? fence : Arrange(fence.WithIcons(remaining), metrics, scaleFor(fence), allowScroll);
         }).ToArray();
     }
 

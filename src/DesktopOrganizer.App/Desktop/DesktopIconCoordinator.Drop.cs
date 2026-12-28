@@ -73,6 +73,8 @@ public sealed partial class DesktopIconCoordinator
         var source = _fences.ToArray(); var monitors = _monitors.ToArray();
         var before = _beforeExplorerDrag;
         var assignmentDrop = DropAffectsFence(drop);
+        var allowScroll = _host.CanClip;
+        var offsets = new Dictionary<Guid, double>(_scrollOffsets);
         var scales = assignmentDrop ? source.ToDictionary(f => f.Id, _host.GetScale) : null;
         // For ordinary desktop moves, only collapsed-group items can require positioning.
         var positionScope = assignmentDrop ? null : source.Where(f => f.IsCollapsed).SelectMany(f => f.Icons)
@@ -95,8 +97,8 @@ public sealed partial class DesktopIconCoordinator
                     IReadOnlyList<DesktopIconTarget> layout = [];
                     if (scales is not null)
                     {
-                        changed = FenceIconLayout.ApplyGroupDrop(source, drop, snapshot.Icons, snapshot.Metrics, f => scales[f.Id]);
-                        layout = IconPlacement.ChangedFenceTargets(source, changed, monitors, snapshot.Metrics);
+                        changed = FenceIconLayout.ApplyGroupDrop(source, drop, snapshot.Icons, snapshot.Metrics, f => scales[f.Id], allowScroll);
+                        layout = IconPlacement.ChangedFenceTargets(source, changed, monitors, snapshot.Metrics, offsets, scales);
                     }
                     var parking = IconPlacement.DisplacedParking(changed, before, snapshot, drop.DraggedIds, monitors);
                     restoredParking = parking.Count;
@@ -131,6 +133,7 @@ public sealed partial class DesktopIconCoordinator
                 }, MarkApplied, verified => CompleteRecovery(recovery, verified, released: drop.DraggedIds),
                 () => CanRollback(sequence, revision));
             if (_disposed || IsStopping || _explorerGesture.Sequence != sequence) return;
+            if (assignmentDrop) _baseline.Accept(drop.DraggedIds);
             ApplySnapshot(positioned);
             var counters = (_icons as IDesktopPositionDiagnostics)?.PositionCounters ?? default;
             var target = scales is null ? null : FenceIconLayout.DropTarget(changed, drop.Point, f => scales[f.Id]);

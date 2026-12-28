@@ -10,6 +10,10 @@ Explorer items — clicks, double-clicks, drag and drop work natively; the optio
 
 Use **Undo Quick-Hide** in the tray to recover visibility. If Explorer restarts, the tray retries registration and the settings window opens after repeated failures.
 
+Wheel scrolling uses the topmost group. Above 64 groups or 2048 desktop items the layout expands to fit instead of applying partial clipping.
+
+Колесо управляет верхней группой. При превышении 64 групп или 2048 значков рабочего стола группы расширяются по содержимому. Частичная обрезка отключена.
+
 Команда **Отменить быстрое скрытие** в трее возвращает видимость. После перезапуска Explorer приложение повторяет регистрацию трея. При нескольких сбоях откроется окно настроек.
 The interface is available in English and Russian (Settings → Language).
 

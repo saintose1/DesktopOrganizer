@@ -53,6 +53,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     internal bool ContainsIcons(IEnumerable<string> ids) => ids.All(_matched.ContainsKey);
     public ExplorerGesturePhase ExplorerPhase => _explorerGesture.Phase;
     private TaskCompletionSource? _idle;
+    internal event Action? LayoutChanged;
     public event Action<long, double>? FramePresented;
     public long LastPresentationAt { get; private set; }
     private bool _interactionActive;
@@ -207,6 +208,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     }
     private void OnIconRemoved(string identity)
     {
+        _baseline.Removed(identity);
         if (_fences.SelectMany(f => f.Icons).Any(i => FenceIconLayout.IdentityComparer.Equals(i.StableId, identity)) && _removed.Add(identity)) _revision++;
         RequestObservation();
     }
@@ -309,9 +311,17 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             var matched = FenceIconLayout.Match(snapshot.Icons);
             if ((_icons is DesktopIconService service && service.LastInventoryView != _host.Handles) ||
                 !_host.AcceptInventory(generation, matched)) { RetryAfter(1); return; }
+            _baseline.Seed(matched.Keys);
+            _baseline.Accept(_fences.SelectMany(f => f.Icons).Select(i => i.StableId));
+            var metricsChanged = Metrics != snapshot.Metrics;
             Metrics = snapshot.Metrics; _host.IconMetrics = Metrics;
             _matched = matched;
             _host.SetIcons(_matched);
+            var count = matched.Count + ConcealedIds().Count(id => !matched.ContainsKey(id));
+            if (_host.ConfigureLayout(_fences.Count, count) || metricsChanged) LayoutChanged?.Invoke();
+            if (_host.CapacityExceeded)
+                SetStatus(Texts.T("Превышен лимит прокрутки. Группы развёрнуты по высоте содержимого."));
+            ClampScrollOffsets();
             SyncShellHook(repaint: republish);
             var available = Enabled && _host.PresentationConnected && snapshot.CanPosition && snapshot.Error is null;
             if (!_initialized || available && !_positioningAvailable)
@@ -389,17 +399,19 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         else _missingFailures = 0;
         if (confirmed.Count == 0 && _renames.Count == 0) return;
         var source = _fences.ToArray(); var revision = _revision; var sequence = _explorerGesture.Sequence;
+        var allowScroll = _host.CanClip;
+        var offsets = new Dictionary<Guid, double>(_scrollOffsets);
         var scales = source.ToDictionary(f => f.Id, _host.GetScale);
         var monitors = _monitors.ToArray(); var renames = new Dictionary<string, string>(_renames, FenceIconLayout.IdentityComparer);
-        IReadOnlyList<Fence> changed = FenceIconLayout.ReconcileMembership(source, snapshot, confirmed, renames, f => scales[f.Id]);
+        IReadOnlyList<Fence> changed = FenceIconLayout.ReconcileMembership(source, snapshot, confirmed, renames, f => scales[f.Id], allowScroll);
         if (SameState(source, changed)) return;
         _state = CoordinatorState.ApplyingLayout;
         try
         {
             var positioned = await _transaction.ApplyPlannedAsync(final =>
             {
-                changed = FenceIconLayout.ReconcileMembership(source, final, confirmed, renames, f => scales[f.Id]);
-                return FenceIconLayout.ChangedTargets(IconPlacement.ChangedFenceTargets(source, changed, monitors, final.Metrics), final.Icons);
+                changed = FenceIconLayout.ReconcileMembership(source, final, confirmed, renames, f => scales[f.Id], allowScroll);
+                return FenceIconLayout.ChangedTargets(IconPlacement.ChangedFenceTargets(source, changed, monitors, final.Metrics, offsets, scales), final.Icons);
             }, verified =>
             {
                 if (Busy() || _revision != revision || _explorerGesture.Sequence != sequence) return Task.FromResult(false);
@@ -435,14 +447,15 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     public double GetScrollOffset(Guid fenceId) => _scrollOffsets.TryGetValue(fenceId, out var offset) ? offset : 0;
     public bool ScrollFence(Guid fenceId, int wheelDelta, Action? present = null)
     {
-        if (_disposed || !_host.ShellHookAttached || !_initialized || !_positioningAvailable || !Enabled) return false;
+        if (_disposed || !_host.CanClip || !_host.InventoryValid || !_initialized || !_positioningAvailable || !Enabled) return false;
         var fence = _fences.FirstOrDefault(f => f.Id == fenceId);
         if (fence is null || fence.IsCollapsed || fence.IsSearch || fence.Icons.IsEmpty) return false;
         var scale = _host.GetScale(fence);
         var current = GetScrollOffset(fenceId);
         var next = FenceScrollGeometry.ApplyWheel(current, wheelDelta, fence, Metrics, scale);
-        if (Math.Abs(next - current) < 0.5) return false;
-        if (next <= 0.5) _scrollOffsets.Remove(fenceId); else _scrollOffsets[fenceId] = next;
+        if (next == current) return false;
+        if (next == 0) _scrollOffsets.Remove(fenceId); else _scrollOffsets[fenceId] = next;
+        if (Math.Round(next) == Math.Round(current)) return false;
         var batch = new MoveBatch(fence.Icons.Length) { Present = present, Preview = (fence, scale) };
         foreach (var assignment in fence.Icons)
         {
@@ -458,9 +471,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         foreach (var id in _scrollOffsets.Keys.ToArray())
         {
             var fence = _fences.FirstOrDefault(f => f.Id == id);
-            if (fence is null || fence.IsCollapsed || !_host.ShellHookAttached) { _scrollOffsets.Remove(id); continue; }
+            if (fence is null || fence.IsCollapsed || !_host.CanClip) { _scrollOffsets.Remove(id); continue; }
             var clamped = FenceScrollGeometry.Clamp(_scrollOffsets[id], fence, Metrics, _host.GetScale(fence));
-            if (clamped <= 0.5) _scrollOffsets.Remove(id); else _scrollOffsets[id] = clamped;
+            if (clamped <= 0) _scrollOffsets.Remove(id); else _scrollOffsets[id] = clamped;
         }
     }
     internal void SyncShellHook((Guid Id, double Height)? animatedHeight = null, bool repaint = false,
@@ -481,7 +494,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         if (!_initialized || !Enabled || !_positioningAvailable || fence.Icons.IsEmpty)
         { present?.Invoke(); _host.FlushDamage(); return; }
         if (fence.IsCollapsed) { present?.Invoke(); _host.FlushDamage(); return; }
-        var scroll = _host.ShellHookAttached ? FenceScrollGeometry.Clamp(GetScrollOffset(fence.Id), fence, Metrics, scale) : 0;
+        var scroll = _host.CanClip ? FenceScrollGeometry.Clamp(GetScrollOffset(fence.Id), fence, Metrics, scale) : 0;
         var batch = new MoveBatch(fence.Icons.Length) { Present = present, Preview = (fence, scale) };
         for (var i = 0; i < fence.Icons.Length; i++)
         {

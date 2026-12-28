@@ -25,7 +25,8 @@ public static class FenceScrollGeometry
     public static double ApplyWheel(double currentOffset, int wheelDelta, Fence fence, IconGridMetrics metrics, double scale)
     {
         var max = MaxOffset(fence, metrics, scale);
-        if (max <= 0 || wheelDelta == 0) return 0;
+        currentOffset = Clamp(currentOffset, fence, metrics, scale);
+        if (max <= 0 || wheelDelta == 0) return currentOffset;
         var rowStep = Math.Max(metrics.StepY, metrics.ItemHeight);
         // Each standard notch (120) scrolls ~half a row so scrolling feels fluid and readable.
         var pixels = -(wheelDelta / 120.0) * Math.Max(40 * scale, rowStep * 0.55);

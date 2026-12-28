@@ -42,6 +42,19 @@ public sealed class ShellHookTests
     }
 
     [Fact]
+    public void CapacitySwitchesAsAUnitAtTheLastSupportedIndex()
+    {
+        using var host = new Win32DesktopHost(new(NullLogger<DesktopDiscovery>.Instance), NullLogger<Win32DesktopHost>.Instance) { Offline = true };
+        Assert.False(host.ConfigureLayout(64, 2048));
+        Assert.True(host.ConfigureLayout(65, 2048));
+        Assert.True(host.CapacityExceeded);
+        Assert.False(host.ConfigureLayout(64, 2049));
+        Assert.True(host.CapacityExceeded);
+        Assert.True(host.ConfigureLayout(64, 2048));
+        Assert.False(host.CapacityExceeded);
+    }
+
+    [Fact]
     public void ScrollGeometryComputesOverflowWheelStepAndThumb()
     {
         var metrics = new IconGridMetrics(100, 110, 90, 100, -10, -2);
@@ -53,6 +66,10 @@ public sealed class ShellHookTests
         Assert.True(max > 100);
 
         var down = FenceScrollGeometry.ApplyWheel(0, -120, compact, metrics, 1);
+        var micro = 0.0;
+        for (int i = 0; i < 120; i++) micro = FenceScrollGeometry.ApplyWheel(micro, -1, compact, metrics, 1);
+        Assert.Equal(down, micro, 7);
+        Assert.Equal(micro, FenceScrollGeometry.ApplyWheel(micro, 0, compact, metrics, 1));
         Assert.InRange(down, 30, max);
         var backUp = FenceScrollGeometry.ApplyWheel(down, 120, compact, metrics, 1);
         Assert.Equal(0, backUp, 3);
@@ -191,6 +208,22 @@ public sealed class ShellHookTests
                 NativeMethods.SendMessage(list, 0x20A, wParam, Pack(pt.X, pt.Y)); // WM_MOUSEWHEEL
                 PumpMessages();
                 Assert.Equal((0, -120), wheelReceived);
+
+                wheelReceived = null;
+                NativeMethods.SendMessage(list, 0x20A, wParam, Pack(pt.X, pt.Y));
+                bridge.UpdateState(fences, rules, false, routingChanged: true);
+                PumpMessages();
+                Assert.Null(wheelReceived); // identical geometry, different Guid
+                var top = fences[0];
+                top.Flags = 0;
+                bridge.UpdateState([fences[0], top], rules);
+                NativeMethods.SendMessage(list, 0x20A, wParam, Pack(pt.X, pt.Y));
+                PumpMessages();
+                Assert.Null(wheelReceived); // no scrolling through an overlapping non-scrollable group
+                bridge.UpdateState(fences, rules);
+                NativeMethods.SendMessage(list, 0x20A, wParam | 8, Pack(pt.X, pt.Y));
+                PumpMessages();
+                Assert.Null(wheelReceived); // Ctrl+wheel stays with Explorer
 
                 // Quick-Hide hides all items on next paint.
                 var skippedBefore = bridge.ReadTelemetry().CustomDrawSkipped;

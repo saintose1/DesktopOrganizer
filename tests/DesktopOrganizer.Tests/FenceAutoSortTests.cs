@@ -10,6 +10,39 @@ public sealed class FenceAutoSortTests
     private static DesktopIcon Icon(string path) => new(0, path, Path.GetFileNameWithoutExtension(path), new(0, 0), new(0, 0), new(0, 0, 100, 100));
 
     [Fact]
+    public void FailedCommitStaysPendingAndManualEjectIsNotANewcomer()
+    {
+        var baseline = new App.Desktop.DesktopIconCoordinator.AutoSortBaseline();
+        baseline.Seed(["old"]);
+        baseline.Seed(["new"]);
+        Assert.False(baseline.Pending("OLD"));
+        Assert.True(baseline.Pending("new"));
+        Assert.True(baseline.Pending("new")); // retry without Accept
+        baseline.Accept(["new", "ejected"]);
+        baseline.Accept([]);
+        Assert.False(baseline.Pending("EJECTED"));
+        baseline.Removed("ejected");
+        Assert.True(baseline.Pending("ejected"));
+    }
+
+    [Fact]
+    public void SortAndRemovalPreserveCompactHeightAndClampBeforePositioning()
+    {
+        var fence = new Fence(Guid.NewGuid(), "Pics", 0, 0, 190, 210, autoSort: ["*.png"]);
+        var items = Enumerable.Range(0, 10).Select(i => Icon($"{i}.png")).ToArray();
+        var metrics = IconGridMetrics.Default;
+        var before = FenceAutoSort.AssignNew([fence], items, metrics, _ => 1, allowScroll: true);
+        Assert.Equal(210, before[0].Height);
+        var after = FenceIconLayout.ReconcileMembership(before, new(true, true, items[..3], metrics),
+            items[3..].Select(i => i.StableId).ToHashSet(), new Dictionary<string, string>(), _ => 1, true);
+        Assert.Equal(210, after[0].Height);
+        var targets = IconPlacement.ChangedFenceTargets(before, after, [], metrics,
+            new Dictionary<Guid, double> { [fence.Id] = 900 }, new Dictionary<Guid, double> { [fence.Id] = 1 });
+        Assert.Equal(IconPlacement.Normal(after[0], after[0].Icons[0], FenceScrollGeometry.MaxOffset(after[0], metrics, 1)), targets[0].Position);
+        Assert.True(FenceAutoSort.AssignNew([fence], items, metrics, _ => 1)[0].Height > 210);
+    }
+
+    [Fact]
     public void ParseNormalizesExtensionsAndKeepsWildcards()
     {
         Assert.Equal(["*.png", "*.jpg", "Steam*", "*.lnk"], FenceAutoSort.Parse("png; .jpg, Steam*  *.lnk png"));

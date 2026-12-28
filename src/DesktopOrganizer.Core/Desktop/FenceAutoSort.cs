@@ -44,7 +44,7 @@ public static class FenceAutoSort
         fences.FirstOrDefault(f => f.AutoSort.Any(p => Matches(identity, p)));
 
     public static IReadOnlyList<Fence> AssignNew(IReadOnlyList<Fence> fences, IReadOnlyList<DesktopIcon> newcomers,
-        IconGridMetrics metrics, Func<Fence, double> scaleFor)
+        IconGridMetrics metrics, Func<Fence, double> scaleFor, bool allowScroll = false)
     {
         var assigned = fences.SelectMany(f => f.Icons).Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
         var additions = new Dictionary<Guid, List<DesktopIcon>>();
@@ -57,7 +57,7 @@ public static class FenceAutoSort
         if (additions.Count == 0) return fences;
         return fences.Select(fence => additions.TryGetValue(fence.Id, out var icons)
             ? FenceIconLayout.Arrange(fence.WithIcons(fence.Icons.Concat(icons.Select(i => new DesktopIconAssignment(i.StableId, i.DisplayName, 0, 0)))),
-                metrics, scaleFor(fence))
+                metrics, scaleFor(fence), allowScroll)
             : fence).ToArray();
     }
 
