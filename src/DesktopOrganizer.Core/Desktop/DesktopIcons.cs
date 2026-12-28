@@ -21,7 +21,10 @@ public readonly record struct IconGridMetrics(double StepX, double StepY, double
         double.IsFinite(BoundsOffsetX) ? BoundsOffsetX : 0, double.IsFinite(BoundsOffsetY) ? BoundsOffsetY : 0);
 }
 public sealed record DesktopIconSnapshot(bool Connected, bool CanPosition, IReadOnlyList<DesktopIcon> Icons,
-    IconGridMetrics Metrics, string? Error = null, string? Notice = null);
+    IconGridMetrics Metrics, string? Error = null, string? Notice = null)
+{
+    public bool Retryable { get; init; }
+}
 public readonly record struct DesktopIconTarget(string StableId, DesktopPoint Position);
 public interface IDesktopIconService
 {

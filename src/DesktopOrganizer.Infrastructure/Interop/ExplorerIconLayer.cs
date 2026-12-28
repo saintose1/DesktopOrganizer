@@ -27,8 +27,8 @@ internal sealed class ExplorerIconLayer : IDisposable
         Recover();
         var list = handles.IconList;
         var original = new State((long)list, handles.ProcessId, (uint)NativeMethods.GetWindowStyle(list, -20),
-            (uint)NativeMethods.SendMessage(list, 0x1037, 0, 0), (uint)NativeMethods.SendMessage(list, 0x1000, 0, 0),
-            (uint)NativeMethods.SendMessage(list, 0x1025, 0, 0));
+            (uint)Scalar(list, 0x1037, 0, 0), (uint)Scalar(list, 0x1000, 0, 0),
+            (uint)Scalar(list, 0x1025, 0, 0));
         if ((original.Extended & NativeMethods.Layered) != 0) throw new InvalidOperationException("Desktop icon layer is already controlled by another layered renderer.");
         Save(original); _original = original;
         _fenceCompositionEnabled = enabled;
@@ -71,9 +71,9 @@ internal sealed class ExplorerIconLayer : IDisposable
     {
         if (((uint)NativeMethods.GetWindowStyle(list, -20) & NativeMethods.Layered) != 0)
             throw new InvalidOperationException("Desktop icon layer is controlled by another layered renderer.");
-        if ((uint)NativeMethods.SendMessage(list, 0x1000, 0, 0) == uint.MaxValue &&
-            (uint)NativeMethods.SendMessage(list, 0x1025, 0, 0) == uint.MaxValue &&
-            ((uint)NativeMethods.SendMessage(list, 0x1037, 0, 0) & Mask) == NativeTransparentBuffer) return false;
+        if ((uint)Scalar(list, 0x1000, 0, 0) == uint.MaxValue &&
+            (uint)Scalar(list, 0x1025, 0, 0) == uint.MaxValue &&
+            ((uint)Scalar(list, 0x1037, 0, 0) & Mask) == NativeTransparentBuffer) return false;
         ApplyFenceProperties(list);
         return true;
     }
@@ -88,9 +88,9 @@ internal sealed class ExplorerIconLayer : IDisposable
         if (((uint)NativeMethods.GetWindowStyle(list, -20) & NativeMethods.Layered) != 0)
             throw new InvalidOperationException("Cannot replace another layered renderer.");
         // Keep Explorer's parent-backed alpha composition; a color-key child corrupts its dirty backing regions.
-        NativeMethods.SendMessage(list, 0x1036, (nint)Mask, (nint)NativeTransparentBuffer);
-        NativeMethods.SendMessage(list, 0x1001, 0, -1);
-        NativeMethods.SendMessage(list, 0x1026, 0, -1);
+        Scalar(list, 0x1036, (nint)Mask, (nint)NativeTransparentBuffer);
+        Scalar(list, 0x1001, 0, -1);
+        Scalar(list, 0x1026, 0, -1);
     }
     private void Save(State state)
     {
@@ -126,12 +126,12 @@ internal sealed class ExplorerIconLayer : IDisposable
             throw new InvalidOperationException("Cannot restore a desktop icon layer owned by another renderer; recovery journal retained.");
         var changed = false;
         // Old color-key journals restore colors before removing the layered backing; healthy native state is untouched.
-        if (((uint)NativeMethods.SendMessage(list, 0x1037, 0, 0) & Mask) != (listStyles & Mask))
-        { NativeMethods.SendMessage(list, 0x1036, (nint)Mask, (nint)(listStyles & Mask)); changed = true; }
-        if ((uint)NativeMethods.SendMessage(list, 0x1000, 0, 0) != background)
-        { NativeMethods.SendMessage(list, 0x1001, 0, (nint)background); changed = true; }
-        if ((uint)NativeMethods.SendMessage(list, 0x1025, 0, 0) != textBackground)
-        { NativeMethods.SendMessage(list, 0x1026, 0, (nint)textBackground); changed = true; }
+        if (((uint)Scalar(list, 0x1037, 0, 0) & Mask) != (listStyles & Mask))
+        { Scalar(list, 0x1036, (nint)Mask, (nint)(listStyles & Mask)); changed = true; }
+        if ((uint)Scalar(list, 0x1000, 0, 0) != background)
+        { Scalar(list, 0x1001, 0, (nint)background); changed = true; }
+        if ((uint)Scalar(list, 0x1025, 0, 0) != textBackground)
+        { Scalar(list, 0x1026, 0, (nint)textBackground); changed = true; }
         if ((extended & NativeMethods.Layered) != (originalExtended & NativeMethods.Layered))
         {
             Marshal.SetLastPInvokeError(0);
@@ -141,10 +141,23 @@ internal sealed class ExplorerIconLayer : IDisposable
         }
         return changed;
     }
+    // No remote pointers are accepted here. Pointer-bearing reads are synchronous on the Shell STA.
+    internal static nint Scalar(nint list, uint message, nint wParam, nint lParam)
+    {
+        if (message is not (0x1000 or 0x1001 or 0x1025 or 0x1026 or 0x1036 or 0x1037))
+            throw new ArgumentOutOfRangeException(nameof(message));
+        if (SendMessageTimeoutW(list, message, wParam, lParam, 0x23, 150, out var value) == 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Explorer ListView property request did not complete.");
+        return value;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint SendMessageTimeoutW(nint window, uint message, nint w, nint l, uint flags, uint ms, out nint result);
+
     private void Redraw(bool parent)
     {
         _trace?.Mark(parent ? "RedrawWindow.composition.parent" : "RedrawWindow.composition.ListView");
-        if (!NativeMethods.RedrawWindow(parent ? _handles.Host : _handles.IconList, 0, 0, parent ? 0x185u : 0x145u))
+        if (!NativeMethods.RedrawWindow(parent ? _handles.Host : _handles.IconList, 0, 0, parent ? 0x85u : 0x45u))
             throw new Win32Exception(Marshal.GetLastWin32Error());
     }
     public void Dispose()

@@ -94,9 +94,9 @@ public sealed partial class DesktopIconService
             {
                 try
                 {
-                    if (_session is null || !_discovery.Validate(_session.Handles)) _ = GetSession();
-                    _session!.Reveal(ready, CancellationToken.None);
-                    var check = _session.Read(CancellationToken.None);
+                    var session = GetSession();
+                    session.Reveal(ready, CancellationToken.None);
+                    var check = session.Read(CancellationToken.None);
                     if (check.Connected && check.Error is null)
                     {
                         var present = check.Icons.ToDictionary(i => i.StableId, FenceIconLayout.IdentityComparer);

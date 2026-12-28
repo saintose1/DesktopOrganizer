@@ -199,6 +199,21 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         if (_fences.SelectMany(f => f.Icons).Any(i => FenceIconLayout.IdentityComparer.Equals(i.StableId, identity)) && _removed.Add(identity)) _revision++;
         RequestObservation();
     }
+    private int _inventoryFailures, _missingFailures;
+
+    internal static TimeSpan RetryDelay(int failures) => TimeSpan.FromMilliseconds(failures switch
+    {
+        <= 1 => 250, 2 => 500, 3 => 1000, 4 => 2000, 5 => 5000, _ => 15000
+    });
+
+    private void RetryAfter(int failures)
+    {
+        _followUp.Stop();
+        if (failures >= 6) return; // the 15 s safety poll and real events continue
+        _followUp.Interval = RetryDelay(failures);
+        _followUp.Start();
+    }
+
     private void OnReleaseTick(object? sender, EventArgs args)
     {
         if (_disposed || IsStopping) { _releaseTimer.Stop(); return; }
@@ -266,7 +281,14 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             if (!snapshot.Connected) { _previousMissing.Clear(); _initialized = false; _positioningAvailable = false; return; }
             // Retain the last complete snapshot and readiness through transient Explorer enumeration failures.
             // Shell membership changes often make one enumeration inconsistent; retry soon, not at the safety poll.
-            if (snapshot.Error is not null) { _previousMissing.Clear(); _followUp.Start(); return; }
+            if (snapshot.Error is not null)
+            {
+                _previousMissing.Clear();
+                RetryAfter(snapshot.CanPosition || snapshot.Retryable ? ++_inventoryFailures : 6);
+                return;
+            }
+            _inventoryFailures = 0;
+            _followUp.Stop();
             _host.ReconcileExplorerPresentation();
             Metrics = snapshot.Metrics; _host.IconMetrics = Metrics;
             _matched = FenceIconLayout.Match(snapshot.Icons);
@@ -343,7 +365,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         if (Busy()) return;
         _previousMissing = missing;
         // A removal needs a second complete read; do not wait for the slow safety poll.
-        if (missing.Count > confirmed.Count) _followUp.Start();
+        if (missing.Count > confirmed.Count) RetryAfter(++_missingFailures);
+        else _missingFailures = 0;
         if (confirmed.Count == 0 && _renames.Count == 0) return;
         var source = _fences.ToArray(); var revision = _revision; var sequence = _explorerGesture.Sequence;
         var scales = source.ToDictionary(f => f.Id, _host.GetScale);

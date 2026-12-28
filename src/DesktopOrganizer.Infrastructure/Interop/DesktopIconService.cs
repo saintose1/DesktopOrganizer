@@ -15,6 +15,9 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
     private readonly ILogger<DesktopIconService> _logger;
     private Session? _session;
     private string? _lastError;
+    private int _bindingFailures;
+    private bool _rebind;
+    private void TrackFailure(int hr) => _rebind |= ShellViewLease.Rebind(hr, ++_bindingFailures);
     private bool _disposed;
     private long _positionBatches, _redrawCompletions;
     private readonly ExplorerInteractionTrace? _trace;
@@ -43,8 +46,16 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
     {
         try
         {
-            var session = GetSession();
+            var session = GetSession(inventory: true);
+            if (_rebind && _animations.Count == 0)
+            {
+                session.Rebind();
+                _rebind = false;
+                _bindingFailures = 0;
+            }
             var result = session.Read(cancellationToken);
+            if (session.BindingError is { } hr) TrackFailure(hr);
+            else _bindingFailures = 0;
             if (result.Error != _lastError)
             {
                 if (result.Error is not null) _logger.LogWarning("Desktop icon snapshot: {Error}", result.Error);
@@ -56,11 +67,12 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         catch (OperationCanceledException) { throw; }
         catch (Exception error)
         {
-            if (_lastError != error.Message) _logger.LogWarning(error, "Desktop icon reader unavailable; retrying");
+            TrackFailure(error.HResult);
+            if (_lastError != error.Message) _logger.LogWarning("Desktop inventory unavailable. HRESULT={Code}, failures={Failures}", error.HResult, _bindingFailures);
             _lastError = error.Message;
             // A transient read failure must not restore snap-to-grid and reflow parked items during a drag.
             if (_session is not null && _discovery.Validate(_session.Handles))
-                return new DesktopIconSnapshot(true, false, [], IconGridMetrics.Default, error.Message);
+                return new DesktopIconSnapshot(true, false, [], IconGridMetrics.Default, error.Message) { Retryable = error is not UnauthorizedAccessException };
             _session?.Dispose(); _session = null;
             return new DesktopIconSnapshot(false, false, [], IconGridMetrics.Default, error.Message);
         }
@@ -183,14 +195,23 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         _worker.Run(() => { GetSession().ReconcileDrop(layout, cancellationToken, positionScope); return true; }, cancellationToken);
     internal bool FileSystemOnly { get; init; }
 
-    private Session GetSession()
+    private Session GetSession(bool inventory = false)
     {
         if (FileSystemOnly) throw new InvalidOperationException("Explorer access disabled.");
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_session is not null && _discovery.Validate(_session.Handles)) return _session;
+        if (_session is not null && _discovery.Validate(_session.Handles))
+        {
+            if (_rebind && !inventory) throw new InvalidOperationException("Shell inventory refresh required before reuse.");
+            return _session;
+        }
         _session?.Dispose(); _session = null;
         var handles = _discovery.Find() ?? throw new InvalidOperationException("Validated desktop icon ListView unavailable.");
-        _session = new Session(handles, _logger, () => Interlocked.Increment(ref _positionBatches), () => Interlocked.Increment(ref _redrawCompletions), _trace);
+        var leasePath = _concealmentPath is null ? null : Path.Combine(Path.GetDirectoryName(_concealmentPath)!, "shell-view.json");
+        using var process = Process.GetProcessById((int)handles.ProcessId);
+        var lease = new ShellViewLease(leasePath, new(handles.ProcessId, process.StartTime.ToUniversalTime().Ticks, handles.DefView, handles.IconList));
+        _session = new Session(handles, _logger, () => Interlocked.Increment(ref _positionBatches),
+            () => Interlocked.Increment(ref _redrawCompletions), _trace, lease, _discovery);
+        _bindingFailures = 0; _rebind = false;
         return _session;
     }
     public void Dispose() { if (_disposed) return; _disposed = true; _worker.Dispose(); }
@@ -198,14 +219,44 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
     private sealed class Session : IDisposable
     {
         public DesktopHandles Handles { get; }
-        private readonly ShellFolderView _shell;
+        private ShellFolderView _shell;
         private readonly RemoteListViewBuffer _memory;
         private readonly ILogger _logger;
         private readonly Dictionary<string, nint> _pidls = new(FenceIconLayout.IdentityComparer);
         private DesktopCoordinates _coordinates;
         private DesktopIconSnapshot? _completeSnapshot;
         private uint _completeDpi;
-        private bool _restoreGrid;
+        private readonly ShellViewLease _lease;
+        private readonly DesktopDiscovery _discovery;
+        public int? BindingError { get; private set; }
+
+        public void Rebind()
+        {
+            RequireCompletedGesture();
+            _completeSnapshot = null;
+            foreach (var pidl in _pidls.Values) Marshal.FreeCoTaskMem(pidl);
+            _pidls.Clear();
+            _shell.Dispose();
+            _shell = new ShellFolderView(Handles);
+            _lease.FinishRedraw(SetRedraw);
+        }
+
+        private void DisableGrid()
+        {
+            Marshal.ThrowExceptionForHR(_shell.View.GetCurrentFolderFlags(out var flags));
+            _lease.DisableGrid(flags, () => Marshal.ThrowExceptionForHR(_shell.View.SetCurrentFolderFlags(4, 0)));
+        }
+
+        private void RecoverView()
+        {
+            if (!_lease.Redraw && !_lease.Grid) return;
+            if (!_discovery.Validate(Handles)) return;
+            _lease.FinishRedraw(SetRedraw);
+            if (!_lease.Grid) return;
+            RequireCompletedGesture();
+            Marshal.ThrowExceptionForHR(_shell.View.GetCurrentFolderFlags(out var flags));
+            _lease.RestoreGrid(flags, () => Marshal.ThrowExceptionForHR(_shell.View.SetCurrentFolderFlags(4, 4)));
+        }
         private readonly Action _positioned, _redrawn;
         private readonly ExplorerInteractionTrace? _trace;
         public DesktopCoordinates Coordinates => _coordinates;
@@ -216,14 +267,15 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         public void PrepareAnimationPositioning()
         {
             if (_shell.View.GetAutoArrange() != 1) throw new InvalidOperationException("Explorer auto-arrange prevents icon animation.");
-            Marshal.ThrowExceptionForHR(_shell.View.GetCurrentFolderFlags(out var flags));
-            if ((flags & 4) != 0) { Marshal.ThrowExceptionForHR(_shell.View.SetCurrentFolderFlags(4, 0)); _restoreGrid = true; }
+            DisableGrid();
         }
-        public Session(DesktopHandles handles, ILogger logger, Action positioned, Action redrawn, ExplorerInteractionTrace? trace)
+        public Session(DesktopHandles handles, ILogger logger, Action positioned, Action redrawn, ExplorerInteractionTrace? trace,
+            ShellViewLease lease, DesktopDiscovery discovery)
         {
             Handles = handles; _logger = logger; _positioned = positioned; _redrawn = redrawn; _trace = trace;
+            _lease = lease; _discovery = discovery;
             _shell = new(handles);
-            try { _memory = new RemoteListViewBuffer(handles.ProcessId, logger); }
+            try { RecoverView(); _memory = new RemoteListViewBuffer(handles.ProcessId, logger); }
             catch { _shell.Dispose(); throw; }
         }
         public DesktopSelection Selection(DesktopPoint pressPoint, CancellationToken cancellationToken)
@@ -346,6 +398,8 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         }
         public DesktopIconSnapshot Read(CancellationToken cancellationToken, IReadOnlyList<DesktopIcon>? scope = null)
         {
+            BindingError = null;
+            _lease.FinishRedraw(SetRedraw);
             using var dpi = new DesktopDpiScope(NativeMethods.GetWindowDpiAwarenessContext(Handles.Host));
             var memory = _memory;
             var count = (int)SendMessage(Handles.IconList, 0x1004, 0, 0);
@@ -407,7 +461,11 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                         if (bounds.Width >= itemWidth) { itemWidth = bounds.Width; offsetX = bounds.X - screen.X; }
                         if (bounds.Height >= itemHeight) { itemHeight = bounds.Height; offsetY = bounds.Y - screen.Y; }
                     }
-                    catch (Exception itemError) when (itemError is not OperationCanceledException) { failed++; firstFailure ??= itemError.Message; }
+                    catch (Exception itemError) when (itemError is not OperationCanceledException)
+                    {
+                        if (itemError is COMException) BindingError ??= itemError.HResult;
+                        failed++; firstFailure ??= itemError.Message;
+                    }
                     finally { if (pidl != 0) Marshal.FreeCoTaskMem(pidl); }
                 }
                 Marshal.ThrowExceptionForHR(_shell.View.ItemCount(2, out var finalShellCount));
@@ -442,7 +500,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                 var error = !canPosition ? Texts.T("Отключите «Упорядочить значки автоматически» на рабочем столе для группировки иконок.") :
                     failed > 0 ? Texts.F("Не удалось прочитать {0} из {1} иконок: {2}", failed, readCount, firstFailure) : null;
                 var snapshot = new DesktopIconSnapshot(true, canPosition, icons, cached?.Metrics ?? new IconGridMetrics(stepX, stepY, itemWidth, itemHeight, offsetX, offsetY).Validated(), error,
-                    _restoreGrid ? Texts.T("Сетка Explorer временно отключена; восстановится при закрытии приложения.") : null);
+                _lease.Grid ? Texts.T("Сетка Explorer временно отключена; восстановится при закрытии приложения.") : null);
                 if (error is null && scope is null) { _completeSnapshot = snapshot; _completeDpi = finalDpi; }
                 return snapshot;
             }
@@ -529,7 +587,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             if (enabled) _redrawn();
             _trace?.Mark(enabled ? "SetRedraw(true).end/visible" : "SetRedraw(false).end/visible", NativeMethods.IsWindowVisible(Handles.IconList) ? 1 : -1);
         }
-        public void Position(IReadOnlyList<DesktopIconTarget> targets, CancellationToken cancellationToken, bool deferRedraw = false, bool completeRedraw = true)
+        public void Position(IReadOnlyList<DesktopIconTarget> targets, CancellationToken cancellationToken, bool deferRedraw = false)
         {
             if (_shell.View.GetAutoArrange() != 1) throw new InvalidOperationException("Explorer auto-arrange prevents positioning desktop icons.");
             using var dpi = new DesktopDpiScope(NativeMethods.GetWindowDpiAwarenessContext(Handles.Host));
@@ -544,92 +602,75 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                 pidls.Add(pidl); positions.Add(new((int)Math.Round(point.X), (int)Math.Round(point.Y)));
             }
             if (pidls.Count == 0) return;
-            Marshal.ThrowExceptionForHR(_shell.View.GetCurrentFolderFlags(out var folderFlags));
-            const uint snapToGrid = 4;
-            if ((folderFlags & snapToGrid) != 0)
+            DisableGrid();
+            var items = pidls.ToArray();
+            var points = positions.ToArray();
+            void Move()
             {
-                Marshal.ThrowExceptionForHR(_shell.View.SetCurrentFolderFlags(snapToGrid, 0));
-                _restoreGrid = true;
-                _logger.LogInformation("Explorer snap-to-grid temporarily disabled for exact Fence positioning; restored when the icon session closes");
-            }
-            // Preserve focus/selection, and let Shell persist the genuine icon positions.
-            // Only the short post-drop bulk operation is suspended, never mouse/OLE input, enumeration or disk I/O.
-            try
-            {
-                if (deferRedraw) SetRedraw(false);
                 _trace?.Mark("SelectAndPositionItems.begin", pidls.Count);
-                var result = _shell.View.SelectAndPositionItems((uint)pidls.Count, pidls.ToArray(), positions.ToArray(), 0x80000080);
+                var result = _shell.View.SelectAndPositionItems((uint)pidls.Count, items, points, 0x80000080);
                 _positioned();
                 _trace?.Mark("SelectAndPositionItems.end");
                 Marshal.ThrowExceptionForHR(result);
                 if (result != 0) throw new InvalidOperationException("Shell did not accept desktop icon positions.");
             }
-            finally
+            if (deferRedraw) _lease.WithRedraw(SetRedraw, Move);
+            else
             {
-                if (completeRedraw) SetRedraw(true);
+                try { Move(); }
+                finally { SetRedraw(true); }
             }
             // This Explorer can retain the previous rendered positions after a successful
             // SelectAndPositionItems, even while GetItemPosition reports the new coordinates.
             // Complete the documented Shell redraw path before acknowledging the visual move.
         }
-        /// <summary>
-        /// Brings items whose Hidden attribute was cleared back into the view and places them, all inside one
-        /// documented redraw lease: Explorer adds a re-created item at its first free grid slot, which is never
-        /// presented. Returns the identities that appeared.
-        /// </summary>
-        public IReadOnlyList<string> Reveal(IReadOnlyList<(string Id, DesktopPoint? Position)> items, CancellationToken cancellationToken)
+        // Shell enumeration and notifications run with redraw enabled. Only the final bulk owns a lease.
+        public void Reveal(IReadOnlyList<(string Id, DesktopPoint? Position)> items, CancellationToken cancellationToken)
         {
-            SetRedraw(false);
-            try
+            _trace?.Mark("Reveal.notify", items.Count);
+            // One SHCNE_UPDATEDIR per folder re-adds every un-hidden item in a single re-enumeration
+            // (about twice as fast as per-item DELETE+CREATE pairs for a group).
+            foreach (var folder in items.Select(i => Path.GetDirectoryName(i.Id)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+                NotifyItem(0x1000, folder);
+            var expected = items.Select(i => i.Id).ToHashSet(FenceIconLayout.IdentityComparer);
+            var present = new HashSet<string>(FenceIconLayout.IdentityComparer);
+            var started = Stopwatch.GetTimestamp();
+            var lastRead = started;
+            int? lastCount = null;
+            var reads = 0;
+            // The budget controls enumeration attempts, not the duration of a blocking COM call.
+            while (reads < 8 && Stopwatch.GetElapsedTime(started) < TimeSpan.FromMilliseconds(1200))
             {
-                _trace?.Mark("Reveal.notify", items.Count);
-                // One SHCNE_UPDATEDIR per folder re-adds every un-hidden item in a single re-enumeration
-                // (about twice as fast as per-item DELETE+CREATE pairs for a group).
-                foreach (var folder in items.Select(i => Path.GetDirectoryName(i.Id)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
-                    NotifyItem(0x1000, folder);
-                var expected = items.Select(i => i.Id).ToHashSet(FenceIconLayout.IdentityComparer);
-                var present = new HashSet<string>(FenceIconLayout.IdentityComparer);
-                var started = Stopwatch.GetTimestamp();
-                var lastRead = started;
-                int? lastCount = null;
-                var reads = 0;
-                // Bound how long Explorer's redraw can stay frozen: normal SHCNE_UPDATEDIR takes ~0.6 s;
-                // never stall the whole desktop for several seconds if a single item lags.
-                while (Stopwatch.GetElapsedTime(started) < TimeSpan.FromMilliseconds(1200))
+                cancellationToken.ThrowIfCancellationRequested();
+                var count = (int)SendMessage(Handles.IconList, 0x1004, 0, 0); // LVM_GETITEMCOUNT
+                // Re-scan when icons are added. A periodic read covers same-count replacements and unstable snapshots.
+                if (count != lastCount || Stopwatch.GetElapsedTime(lastRead) >= TimeSpan.FromMilliseconds(150))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var count = (int)SendMessage(Handles.IconList, 0x1004, 0, 0); // LVM_GETITEMCOUNT
-                    // Re-scan when icons are added. A periodic read covers same-count replacements and unstable snapshots.
-                    if (count != lastCount || Stopwatch.GetElapsedTime(lastRead) >= TimeSpan.FromMilliseconds(100))
+                    lastCount = count;
+                    lastRead = Stopwatch.GetTimestamp();
+                    var read = Read(cancellationToken);
+                    reads++;
+                    present.Clear();
+                    if (read.Error is null)
                     {
-                        lastCount = count;
-                        lastRead = Stopwatch.GetTimestamp();
-                        var read = Read(cancellationToken);
-                        reads++;
-                        present.Clear();
-                        if (read.Error is null)
-                        {
-                            foreach (var icon in read.Icons)
-                                if (expected.Contains(icon.StableId)) present.Add(icon.StableId);
-                            if (present.Count == expected.Count) break;
-                        }
+                        foreach (var icon in read.Icons)
+                            if (expected.Contains(icon.StableId)) present.Add(icon.StableId);
+                        if (present.Count == expected.Count) break;
                     }
-                    Thread.Sleep(5);
                 }
-                _trace?.Mark("Reveal.inventoryReads", reads);
-                _trace?.Mark("Reveal.present", present.Count);
-                var targets = items.Where(i => i.Position is not null && present.Contains(i.Id))
-                    .Select(i => new DesktopIconTarget(i.Id, i.Position!.Value)).ToArray();
-                if (targets.Length != 0) Position(targets, cancellationToken, completeRedraw: false);
-                return items.Where(i => present.Contains(i.Id)).Select(i => i.Id).ToArray();
+                Thread.Sleep(5);
             }
-            finally { SetRedraw(true); }
+            _trace?.Mark("Reveal.inventoryReads", reads);
+            _trace?.Mark("Reveal.present", present.Count);
+            var targets = items.Where(i => i.Position is not null && present.Contains(i.Id))
+                .Select(i => new DesktopIconTarget(i.Id, i.Position!.Value)).ToArray();
+            if (targets.Length != 0) Position(targets, cancellationToken, deferRedraw: true);
         }
         public void Dispose()
         {
             try
             {
-                if (_restoreGrid) Marshal.ThrowExceptionForHR(_shell.View.SetCurrentFolderFlags(4, 4));
+                RecoverView();
             }
             catch (Exception error) { _logger.LogWarning(error, "Could not restore Explorer snap-to-grid after icon session"); }
             finally { foreach (var pidl in _pidls.Values) Marshal.FreeCoTaskMem(pidl); _pidls.Clear(); _memory.Dispose(); _shell.Dispose(); }

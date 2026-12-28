@@ -561,7 +561,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
                 Check(NativeMethods.SetRectRgn(part, rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height));
                 if (NativeMethods.CombineRgn(region, region, part, 2) == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
             }
-            Check(NativeMethods.RedrawWindow(Handles.IconList, 0, region, 0x145)); // INVALIDATE | ERASE | UPDATENOW | NOCHILDREN. Clear old glyphs with the transparent key, never repaint the whole desktop.
+            Check(NativeMethods.RedrawWindow(Handles.IconList, 0, region, 0x45)); // INVALIDATE | ERASE | NOCHILDREN. Clear old glyphs with the transparent key, never repaint the whole desktop.
             Trace.Mark("RedrawWindow.ListView.damage");
             RepaintCount++;
         }
