@@ -31,7 +31,7 @@ public sealed partial class DesktopIconCoordinator
         if (!snapshot.Connected || !snapshot.CanPosition || snapshot.Error is not null) throw new InvalidOperationException(snapshot.Error ?? "Explorer is unavailable.");
         foreach (var id in ids) _matched.Remove(id);
         foreach (var icon in snapshot.Icons) _matched[icon.StableId] = icon;
-        if (target.Icons.Any(i => _matched.ContainsKey(i.StableId) && !_recovery.Any(r => FenceIconLayout.IdentityComparer.Equals(r.StableId, i.StableId))))
+        if (target.Icons.Any(i => _matched.ContainsKey(i.StableId) && !_recoveryPlan.IsArmed(i.StableId)))
             throw new InvalidOperationException("Recovery must be armed before animating desktop icons.");
         var proposed = _fences.Select(f => f.Id == target.Id ? target : f).ToArray();
         var final = IconPlacement.Targets(proposed, _monitors, Metrics, target.Id, _scrollOffsets).Where(t => _matched.ContainsKey(t.StableId)).ToArray();
@@ -68,7 +68,13 @@ public sealed partial class DesktopIconCoordinator
             plan.Fill(1, true, _final);
             _changed = new(plan.FinalTargets.Count);
         }
-        public async Task PresentAsync(FenceAnimationFrame frame, DesktopBounds content, Action present)
+        public Task PresentAsync(FenceAnimationFrame frame, DesktopBounds content, Action present) =>
+            PresentAsync(frame, content, present, null);
+
+        internal Task PresentProjectedAsync(FenceAnimationFrame frame, FenceFrame projected, Action present) =>
+            PresentAsync(frame, projected.Content, present, projected);
+
+        private async Task PresentAsync(FenceAnimationFrame frame, DesktopBounds content, Action present, FenceFrame? projected)
         {
             ObjectDisposedException.ThrowIf(_disposed || _owner._disposed, this);
             if (_owner._host.ExplorerGeneration != _generation) throw new OperationCanceledException("Explorer changed.");
@@ -84,7 +90,7 @@ public sealed partial class DesktopIconCoordinator
             var changed = AnimationFrameBatch.Select(targets,
                 id => _owner._matched.TryGetValue(id, out var icon) ? icon.Position : null, completes, _changed);
             if (nativeClip)
-                _owner.SyncShellHook(completes ? null : (_fenceId, frame.Height), proposed: _proposed);
+                _owner.SyncShellHook(completes ? null : (_fenceId, frame.Height), proposed: _proposed, projected: completes ? null : projected);
             if (!changed && !completes) { present(); if (nativeClip) _owner._host.FlushDamage(); return; }
             if (changed) _owner._host.SetIconTargets(_changed);
             var started = Stopwatch.GetTimestamp();
@@ -101,7 +107,7 @@ public sealed partial class DesktopIconCoordinator
                 }
                 present();
                 if (nativeClip)
-                    _owner.SyncShellHook(completes ? null : (_fenceId, frame.Height), proposed: _proposed);
+                    _owner.SyncShellHook(completes ? null : (_fenceId, frame.Height), proposed: _proposed, projected: completes ? null : projected);
                 // Redraw was never disabled. Re-enabling it on every frame makes Explorer
                 // repaint twice (Shell completion + our damage). Finish the Shell session
                 // once on the final visible icon frame, before the collapsed header

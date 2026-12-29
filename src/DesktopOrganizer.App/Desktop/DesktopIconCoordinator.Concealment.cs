@@ -10,8 +10,6 @@ namespace DesktopOrganizer.App.Desktop;
 public sealed partial class DesktopIconCoordinator
 {
     private HashSet<string> ConcealedIds() => (_concealment?.Concealed ?? []).ToHashSet(FenceIconLayout.IdentityComparer);
-    private bool OnMonitors(DesktopIcon icon) => _monitors.Any(m => icon.Bounds.X < m.X + m.Width && icon.Bounds.X + icon.Bounds.Width > m.X &&
-        icon.Bounds.Y < m.Y + m.Height && icon.Bounds.Y + icon.Bounds.Height > m.Y);
     /// <summary>
     /// Settled parked items of collapsed groups get the Hidden attribute (nothing left for Explorer to reflow on a
     /// drop); items this application hid that no longer belong to a collapsed group are returned to their place.
@@ -76,7 +74,7 @@ public sealed partial class DesktopIconCoordinator
         {
             var concealed = ConcealedIds();
             var parked = _fences.Where(f => f.IsCollapsed && f.Id != _parkedForRepeatToggle).SelectMany(f => f.Icons).Select(i => i.StableId)
-                .Where(id => !concealed.Contains(id) && _matched.TryGetValue(id, out var icon) && !OnMonitors(icon)).ToArray();
+                .Where(id => !concealed.Contains(id) && _matched.TryGetValue(id, out var icon) && !IconPlacement.Visible(icon, _monitors)).ToArray();
             if (parked.Length != 0) await _concealment.ConcealAsync(parked, _shutdown.Token);
         }
         catch (OperationCanceledException) { }
@@ -88,7 +86,7 @@ public sealed partial class DesktopIconCoordinator
             foreach (var icon in fence.Icons)
                 if (FenceIconLayout.IdentityComparer.Equals(icon.StableId, id))
                     return fence.IsCollapsed ? null : IconPlacement.Normal(fence, icon, GetScrollOffset(fence.Id));
-        foreach (var target in _recovery)
+        foreach (var target in _recoveryPlan.Pending)
             if (FenceIconLayout.IdentityComparer.Equals(target.StableId, id)) return target.Position;
         return null;
     }
@@ -102,7 +100,7 @@ public sealed partial class DesktopIconCoordinator
         var parkedGroups = _fences.Select(f => f.Id == target.Id && !f.IsCollapsed ? f.ToggleCollapsed() : f).ToArray();
         var parking = IconPlacement.Targets(parkedGroups, _monitors, Metrics).Where(t => ids.Contains(t.StableId))
             .Select(t => (t.StableId, (DesktopPoint?)t.Position)).ToArray();
-        if (parking.Any(i => !_recovery.Any(r => FenceIconLayout.IdentityComparer.Equals(r.StableId, i.StableId))))
+        if (parking.Any(i => !_recoveryPlan.IsArmed(i.StableId)))
             throw new InvalidOperationException("Recovery must be armed before revealing into parking.");
         _host.Trace.Mark("Reveal.group", parking.Length);
         await _concealment.RevealAsync(parking);

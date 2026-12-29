@@ -11,6 +11,7 @@ internal sealed class DesktopFenceInput(Win32DesktopHost host, nint window)
 {
     public Fence Fence { get; set; } = null!;
     public double Scale { get; set; } = 1;
+    internal FenceFrame? Presented { get; set; }
     public FenceHit Hover { get; private set; }
     private Fence? _original;
     private FenceHit _gesture;
@@ -57,7 +58,10 @@ internal sealed class DesktopFenceInput(Win32DesktopHost host, nint window)
         }
     }
 
-    private FenceHit Hit(NativeMethods.Point pointer) => FenceInteractionGeometry.HitTest(Fence, pointer.X - Fence.X, pointer.Y - Fence.Y, Scale);
+    private FenceHit Hit(NativeMethods.Point pointer) =>
+        Presented is { } frame && ReferenceEquals(frame.Fence, Fence) && frame.Scale == Scale
+            ? frame.Hit(new(pointer.X, pointer.Y))
+            : FenceInteractionGeometry.HitTest(Fence, pointer.X - Fence.X, pointer.Y - Fence.Y, Scale);
     private void Begin()
     {
         if (!host.InteractionEnabled || Active || Fence is null) return;

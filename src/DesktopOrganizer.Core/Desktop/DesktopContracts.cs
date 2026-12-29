@@ -35,11 +35,17 @@ public readonly record struct FenceSurfaceLayout(int X, int Y, int Width, int He
 {
     public static FenceSurfaceLayout? Clip(Fence fence, DesktopArea area, double scale = 1)
     {
-        if (area.Width <= 0 || area.Height <= 0 || !double.IsFinite(scale) || scale <= 0) return null;
+        if (!double.IsFinite(scale) || scale <= 0) return null;
+        return ClipHeight(fence, area, FenceInteractionGeometry.VisibleHeight(fence, scale));
+    }
+
+    public static FenceSurfaceLayout? ClipHeight(Fence fence, DesktopArea area, double heightPixels)
+    {
+        if (area.Width <= 0 || area.Height <= 0 || !double.IsFinite(heightPixels) || heightPixels <= 0) return null;
         var left = Math.Max(fence.X, area.X);
         var top = Math.Max(fence.Y, area.Y);
         var right = Math.Min(fence.X + fence.Width, (double)area.X + area.Width);
-        var bottom = Math.Min(fence.Y + FenceInteractionGeometry.VisibleHeight(fence, scale), (double)area.Y + area.Height);
+        var bottom = Math.Min(fence.Y + heightPixels, (double)area.Y + area.Height);
         if (right <= left || bottom <= top) return null;
         var x = (int)Math.Floor(left);
         var y = (int)Math.Floor(top);

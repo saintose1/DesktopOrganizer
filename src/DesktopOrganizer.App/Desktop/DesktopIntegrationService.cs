@@ -31,27 +31,9 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private bool HoverBusy => _phase != PresentationPhase.Idle ||
         !_interactionAllowed || _host.HasActiveInteraction || _host.HasExplorerGesture || _host.IsLeftButtonDown ||
         _host.IsExplorerDragging || _icons is { ExplorerPhase: not ExplorerGesturePhase.Idle };
-    private readonly Dictionary<Guid, (Fence Source, Fence Display, IconGridMetrics Metrics, double Scale, bool Clip)> _layout = [];
-    private Fence DisplayFence(Fence fence)
-    {
-        if (fence.IsCollapsed && _hoverStates.TryGetValue(fence.Id, out var hover) && hover.Expanded) fence = fence.ToggleCollapsed();
-        if (_host.Handles is null) return fence;
-        var scale = _host.GetScale(fence);
-        if (_host.WorkAreas.Count > 0)
-        {
-            fence = FenceInteractionGeometry.Project(fence, scale, _host.WorkAreas);
-            scale = _host.GetScale(fence);
-        }
-        if (fence.Icons.IsEmpty) return fence;
-        var metrics = _icons?.Metrics ?? IconGridMetrics.Default;
-        var clip = _host.CanClip;
-        if (_layout.TryGetValue(fence.Id, out var cached) && cached.Source == fence &&
-            cached.Metrics == metrics && cached.Scale == scale && cached.Clip == clip) return cached.Display;
-        var arranged = FenceIconLayout.Arrange(fence, metrics, scale, clip);
-        arranged = FenceInteractionGeometry.KeepHeaderAccessible(arranged, scale, _host.WorkAreas);
-        _layout[fence.Id] = (fence, arranged, metrics, scale, clip);
-        return arranged;
-    }
+    private readonly FenceStateProjector _projector;
+    private Fence DisplayFence(Fence fence) => _projector.Display(fence,
+        _hoverStates.TryGetValue(fence.Id, out var hover) && hover.Expanded, _icons?.Metrics ?? IconGridMetrics.Default);
     private Fence ManualFence(Fence fence) => _indices.TryGetValue(fence.Id, out var index) && fence.IsCollapsed != _fences[index].IsCollapsed
         ? fence.ToggleCollapsed() : fence;
     private readonly HashSet<Guid> _failedSurfaces = [];
@@ -64,7 +46,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     }).ToArray();
     private readonly DesktopIconCoordinator? _icons;
     internal DesktopIconCoordinator IconCoordinator => _icons ?? throw new InvalidOperationException("No icon service.");
-    private readonly Dictionary<Guid, (Fence Fence, FenceSurfaceLayout Layout, double Scale, FenceHit Hover, ScrollThumbMetrics? Thumb)> _rendered = [];
+    private readonly Dictionary<Guid, FenceFrame> _rendered = [];
     private readonly Dictionary<Guid, int> _indices = [];
     private readonly InteractionPerformance _performance = new();
     private Fence[] _fences = [];
@@ -95,7 +77,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         IDesktopIconService? icons = null, ILogger<DesktopIconCoordinator>? iconLogger = null, IIconRecoveryStore? recoveryStore = null,
         SettingsViewModel? settings = null)
     {
-        _host = host; _renderer = renderer; _logger = logger;
+        _host = host; _projector = new(host); _renderer = renderer; _logger = logger;
         _settings = settings;
         if (_settings is not null) _settings.PropertyChanged += OnPreferencesChanged;
         _hoverTimer = new DispatcherTimer(DispatcherPriority.Input);
@@ -130,7 +112,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     }
     private void OnHostEnvironmentChanged()
     {
-        _layout.Clear();
+        _projector.Invalidate();
         _surfacesDirty = true;
         if (!_disposed && _host.Handles is not null) _icons?.SetFences(DisplayFences());
     }
@@ -174,7 +156,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         if (_gestureOriginal is not null) return; // Editor preview never drives native rendering back.
         _fences = fences.ToArray();
         _failedSurfaces.RemoveWhere(id => !_fences.Any(f => f.Id == id));
-        _layout.Clear();
+        _projector.Invalidate();
         _host.SetStackOrder(_fences);
         _host.ConfigureLayout(_fences.Length);
         foreach (var removed in _hoverStates.Keys.Except(_fences.Select(f => f.Id)).ToArray()) _hoverStates.Remove(removed);
@@ -250,11 +232,9 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         {
             if (fence.IsSearch) continue;
             if (!_rendered.TryGetValue(fence.Id, out var rendered)) continue;
-            var displayed = DisplayFence(fence);
-            var x = point.X - fence.X; var y = point.Y - fence.Y;
-            var inside = onDesktop && x >= 0 && x < displayed.Width && y >= 0 &&
-                y < FenceInteractionGeometry.VisibleHeight(displayed, rendered.Scale);
-            var onHandle = inside && FenceInteractionGeometry.HitTest(displayed, x, y, rendered.Scale) != FenceHit.None;
+            var displayed = rendered.Fence;
+            var inside = onDesktop && rendered.Contains(point);
+            var onHandle = inside && rendered.Hit(point) != FenceHit.None;
             if (displayed.IsCollapsed && onHandle) collapsedHeader ??= fence.Id;
             if (!_hoverStates.TryGetValue(fence.Id, out var hover))
             {
@@ -289,6 +269,34 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             if (faulted.Exception is { } error) _logger.LogError(error.GetBaseException(), "Unhandled error in {Operation}", operation);
         }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
+    private void BeginTransition()
+    {
+        _phase = PresentationPhase.Transition;
+        _host.InteractionEnabled = false;
+        if (_icons is not null) _icons.InteractionActive = true;
+        ConnectionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void EndTransition()
+    {
+        _animatedHeight = null;
+        _phase = PresentationPhase.Idle;
+        _surfacesDirty = true;
+        if (_disposed) return;
+        _host.InteractionEnabled = _interactionAllowed;
+        if (_icons is not null) _icons.InteractionActive = false;
+        try { ConnectionChanged?.Invoke(this, EventArgs.Empty); }
+        finally
+        {
+            if (!_disposed)
+            {
+                _icons?.SyncShellHook();
+                Reconcile(discover: false);
+                RefreshHoverPointer();
+            }
+        }
+    }
+
     private void OnHoverDeadline(object? sender, EventArgs args) => RunUiAsync(HandleHoverDeadlineAsync(), nameof(HandleHoverDeadlineAsync));
     private async Task HandleHoverDeadlineAsync()
     {
@@ -303,11 +311,9 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         var original = DisplayFence(manual);
         var next = expanded && manual.IsCollapsed ? DisplayFence(manual.ToggleCollapsed()) : original.IsCollapsed ? original : original.ToggleCollapsed();
         var previousLease = due.Value.Expanded;
-        _phase = PresentationPhase.Transition; _host.InteractionEnabled = false;
-        if (_icons is not null) _icons.InteractionActive = true;
-        ConnectionChanged?.Invoke(this, EventArgs.Empty);
         try
         {
+            BeginTransition();
             await FenceVisualTransaction.ExecuteAsync(original, next, async fence =>
             {
                 await PresentFenceTransitionAsync(fence);
@@ -325,17 +331,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             due.Value.Presented(previousLease); due.Value.ManualAction();
             _logger.LogWarning(error, "Temporary Fence hover presentation failed; manual state retained");
         }
-        finally
-        {
-            _animatedHeight = null;
-            _phase = PresentationPhase.Idle;
-            if (_icons is not null) _icons.InteractionActive = false;
-            _host.InteractionEnabled = _interactionAllowed;
-            ConnectionChanged?.Invoke(this, EventArgs.Empty);
-            _surfacesDirty = true;
-            _icons?.SyncShellHook();
-            Reconcile(discover: false); RefreshHoverPointer();
-        }
+        finally { EndTransition(); }
     }
     private void OnIconStatusChanged(object? sender, EventArgs args) => Publish(Connection with { IconStatus = _icons?.Status ?? "" });
     private void OnVisualChanged(Guid id)
@@ -441,14 +437,13 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         hover?.ManualAction();
         var temporaryExpanded = hover?.Expanded == true;
         var started = Stopwatch.GetTimestamp(); long visualCompletedAt = 0;
-        _phase = PresentationPhase.Transition; _host.InteractionEnabled = false;
-        if (_icons is not null) _icons.InteractionActive = true;
-        ConnectionChanged?.Invoke(this, EventArgs.Empty);
-        var next = original.ToggleCollapsed();
-        var proposed = _fences.ToArray(); proposed[index] = temporaryExpanded ? _fences[index] : _fences[index].ToggleCollapsed();
-        hover?.Presented(false);
         try
         {
+            BeginTransition();
+            var next = original.ToggleCollapsed();
+            var proposed = _fences.ToArray();
+            proposed[index] = temporaryExpanded ? _fences[index] : _fences[index].ToggleCollapsed();
+            hover?.Presented(false);
             await FenceVisualTransaction.ExecuteAsync(displayedOriginal, next, async fence =>
             {
                 await PresentFenceTransitionAsync(fence);
@@ -466,16 +461,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             if (!_disposed && next.IsCollapsed) _icons?.KeepParkedForRepeatToggle(next.Id);
         }
         catch (Exception error) { hover?.Presented(temporaryExpanded); _logger.LogWarning(error, "Fence hide/show failed and original presentation was requested"); Publish(Connection with { Error = error.Message }); }
-        finally
-        {
-            _animatedHeight = null;
-            _phase = PresentationPhase.Idle; if (_icons is not null) _icons.InteractionActive = false;
-            _host.InteractionEnabled = _interactionAllowed; ConnectionChanged?.Invoke(this, EventArgs.Empty);
-            _icons?.SyncShellHook();
-            _surfacesDirty = true;
-            Reconcile(discover: false);
-            RefreshHoverPointer();
-        }
+        finally { EndTransition(); }
     }
     public event Action<DesktopPoint>? SearchRequested;
     private async Task PresentFenceTransitionAsync(Fence target)
@@ -488,7 +474,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         var scale = _host.GetScale(target);
         var endHeight = FenceInteractionGeometry.VisibleHeight(target, scale);
         var startHeight = _animatedHeight is { } current && current.Id == target.Id ? current.Height :
-            _rendered.TryGetValue(target.Id, out var previous) ? FenceInteractionGeometry.VisibleHeight(previous.Fence, previous.Scale) : endHeight;
+            _rendered.TryGetValue(target.Id, out var previous) ? previous.Height : endHeight;
         var seconds = Views.Motion.TransitionSeconds(
             target.IsCollapsed ? _settings?.CollapseAnimationSeconds ?? 0.14 : _settings?.ExpandAnimationSeconds ?? 0.18,
             SystemParameters.ClientAreaAnimation);
@@ -496,21 +482,28 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         var projection = new FenceHeightAnimationGeometry(target, area);
         Win32DesktopHost.HeightAnimation? nativeAnimation = null;
         var hover = _host.GetHover(target.Id);
-        void Present(double height)
+        FenceFrame At(double height) => _projector.Frame(target,
+            projection.At(height) ?? throw new InvalidOperationException("Animation left the desktop area."),
+            scale, height, hover, _icons, animating: true);
+
+        void Present(FenceFrame frame)
         {
-            _animatedHeight = (target.Id, height);
+            if (frame.ExplorerGeneration != _host.ExplorerGeneration || frame.TopologyGeneration != _host.TopologyGeneration)
+                throw new OperationCanceledException("Desktop changed before frame presentation.");
+            _animatedHeight = (target.Id, frame.Height);
             if (nativeAnimation is not null)
             {
-                var layout = projection.At(height) ?? throw new InvalidOperationException("Animation left the desktop area.");
+                var layout = frame.Layout;
                 nativeAnimation.Present(layout);
+                _host.SyncFrame(frame);
 #if DEBUG
                 if (firstGeometryAt == 0 &&
                     (!_rendered.TryGetValue(target.Id, out var rendered) || rendered.Layout != layout))
                     firstGeometryAt = Stopwatch.GetTimestamp();
 #endif
-                _rendered[target.Id] = (target, layout, scale, hover, null);
+                _rendered[target.Id] = frame;
             }
-            else { RenderFence(target, area, scale, live: true, visibleHeight: height); _host.FlushDamage(); }
+            else { RenderFence(target, area, scale, live: true, visibleHeight: frame.Height); _host.FlushDamage(); }
         }
         async Task PositionIconsAsync(Action present)
         {
@@ -518,7 +511,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             else { present(); _host.FlushDamage(); }
         }
         if (seconds == 0 || Math.Abs(startHeight - endHeight) < 0.5)
-            await PositionIconsAsync(() => Present(endHeight));
+            await PositionIconsAsync(() => Present(At(endHeight)));
         else
         {
             var maximum = projection.At(Math.Max(startHeight, endHeight));
@@ -539,15 +532,11 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
 #if DEBUG
                 var clockStarted = Stopwatch.GetTimestamp();
 #endif
-                if (iconAnimation is null) await _animator.AnimateAsync(startHeight, endHeight, seconds, Present);
+                if (iconAnimation is null) await _animator.AnimateAsync(startHeight, endHeight, seconds, height => Present(At(height)));
                 else await _animator.AnimateFramesAsync(startHeight, endHeight, seconds, frame =>
                 {
-                    var layout = projection.At(frame.Height) ?? throw new InvalidOperationException("Animation left the desktop area.");
-                    var headerBottom = (int)Math.Ceiling(target.Y + FenceInteractionGeometry.HeaderHeight * scale);
-                    var border = (int)Math.Ceiling(FenceInteractionGeometry.Border * scale);
-                    var content = new DesktopBounds(layout.X + border, headerBottom, Math.Max(0, layout.Width - 2 * border),
-                        Math.Max(0, layout.Y + layout.Height - border - headerBottom));
-                    return iconAnimation.PresentAsync(frame, content, () => Present(frame.Height));
+                    var state = At(frame.Height);
+                    return iconAnimation.PresentProjectedAsync(frame, state, () => Present(state));
                 });
 #if DEBUG
                 var metrics = _animator.LastMetrics;
@@ -596,17 +585,12 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     }
     private void RenderFence(Fence fence, DesktopArea area, double scale, bool live = false, double? visibleHeight = null)
     {
-        // Intermediate height belongs to presentation only; model Height remains the normal height.
-        var geometry = visibleHeight is { } height
-            ? (fence.IsCollapsed ? fence.ToggleCollapsed() : fence).WithBounds(fence.X, fence.Y, fence.Width, height)
-            : fence;
-        var layout = FenceSurfaceLayout.Clip(geometry, area, scale);
+        var height = visibleHeight ?? FenceInteractionGeometry.VisibleHeight(fence, scale);
+        var layout = FenceSurfaceLayout.ClipHeight(fence, area, height);
         if (layout is null) return;
         var hover = _host.GetHover(fence.Id);
-        var thumb = _host.CanClip && _icons is not null
-            ? FenceScrollGeometry.Thumb(fence, _icons.GetScrollOffset(fence.Id), _icons.Metrics, scale)
-            : null;
-        var state = (fence, layout.Value, scale, hover, thumb);
+        var state = _projector.Frame(fence, layout.Value, scale, height, hover, _icons, animating: false);
+        var thumb = state.Thumb;
         var exists = _rendered.TryGetValue(fence.Id, out var previous);
         if (exists && previous == state) return;
         if (exists && previous.Fence.Name == fence.Name && previous.Fence.X == fence.X && previous.Fence.Y == fence.Y &&
@@ -614,7 +598,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             previous.Fence.Width == fence.Width && previous.Fence.Height == fence.Height && previous.Fence.IsCollapsed == fence.IsCollapsed &&
             previous.Layout == layout.Value && previous.Scale == scale && previous.Hover == hover && previous.Thumb == thumb && _host.Contains(fence.Id))
         {
-            _host.SyncFenceModel(fence); _rendered[fence.Id] = state; return;
+            _host.SyncFrame(state); _rendered[fence.Id] = state; return;
         }
         var repaint = !exists || (!live && !_host.Contains(fence.Id)) ||
             previous.Fence.Name != fence.Name || previous.Fence.IsCollapsed != fence.IsCollapsed ||
@@ -623,7 +607,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             previous.Fence.Y - previous.Layout.Y != fence.Y - layout.Value.Y ||
             previous.Layout.Width != layout.Value.Width || previous.Scale != scale || previous.Hover != hover ||
             FenceBitmapRenderer.HeaderHeight(previous.Fence, previous.Layout, previous.Scale) != FenceBitmapRenderer.HeaderHeight(fence, layout.Value, scale);
-        _host.Update(fence, layout.Value, scale, repaint ? _renderer.Render(fence, layout.Value, scale, hover) : null, thumb);
+        _host.Update(state, repaint ? _renderer.Render(fence, state.Layout, state.Scale, state.Hover) : null);
         _rendered[fence.Id] = state;
     }
     internal void Reconcile(bool discover = true)

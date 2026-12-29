@@ -334,6 +334,20 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     }
     public DesktopArea GetArea() => _area;
     public bool Contains(Guid id) => _windows.TryGetValue(id, out var surface) && OwnWindow(surface.Frame) && OwnWindow(surface.Background);
+    internal void Update(FenceFrame frame, byte[]? header)
+    {
+        Update(frame.Fence, frame.Layout, frame.Scale, header, frame.Thumb);
+        SyncFrame(frame);
+    }
+
+    internal void SyncFrame(FenceFrame frame)
+    {
+        if (!_windows.TryGetValue(frame.Fence.Id, out var surface) || !Inputs.TryGetValue(surface.Frame, out var input)) return;
+        input.Input.Fence = frame.Fence;
+        input.Input.Scale = frame.Scale;
+        input.Input.Presented = frame;
+    }
+
     public void Update(Fence fence, FenceSurfaceLayout layout, double scale, byte[]? header, ScrollThumbMetrics? scrollThumb = null)
     {
         using var dpi = new DesktopDpiScope(_dpiContext);
@@ -364,7 +378,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         if (Inputs.TryGetValue(surface.Frame, out var input))
         {
             if (input.Input.Fence.Name != fence.Name) Check(NativeMethods.SetWindowText(surface.Frame, $"DesktopOrganizer Fence: {fence.Name}"));
-            input.Input.Fence = fence; input.Input.Scale = scale;
+            input.Input.Fence = fence; input.Input.Scale = scale; input.Input.Presented = null;
         }
         var geometryChanged = created || surface.Layout != layout;
         if (geometryChanged) AddDamage(surface.Layout);
@@ -479,7 +493,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
 
     internal void PublishFrame(IReadOnlyList<Fence> fences, IReadOnlyDictionary<string, DesktopIcon> matched,
         (Guid Id, double Height)? animatedHeight, IReadOnlySet<Guid>? scrollableFences, bool repaint,
-        (Fence Fence, double Scale)? preview = null)
+        (Fence Fence, double Scale)? preview = null, FenceFrame? projected = null)
     {
         if (!ShellHookAttached || Handles is null || _verified is null) return;
         var count = fences.Count;
@@ -503,7 +517,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             if (moving) fence = preview!.Value.Fence;
             routingChanged |= _hookFenceIds[i] != fence.Id;
             _hookFenceIds[i] = fence.Id;
-            if (!_windows.ContainsKey(fence.Id))
+            if (!_windows.TryGetValue(fence.Id, out var surface))
             {
                 descriptors[i] = default; // No reachable header. Leave these items unfiltered in Explorer.
                 continue;
@@ -511,19 +525,21 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             var scale = moving ? preview!.Value.Scale : GetScale(fence);
             var animating = animatedHeight is { } anim && anim.Id == fence.Id;
             var visibleHeight = animating ? animatedHeight!.Value.Height : FenceInteractionGeometry.VisibleHeight(fence, scale);
-            var header = (int)Math.Ceiling(FenceInteractionGeometry.HeaderHeight * scale);
-            var border = (int)Math.Ceiling(FenceInteractionGeometry.Border * scale);
-            var left = (int)Math.Floor(fence.X + border) - _iconArea.X;
-            var top = (int)Math.Floor(fence.Y + header) - _iconArea.Y;
-            var right = (int)Math.Ceiling(fence.X + fence.Width - border) - _iconArea.X;
-            var bottom = (int)Math.Ceiling(fence.Y + visibleHeight - border) - _iconArea.Y;
+            // The first publish may precede the native present. Never borrow a different generation's geometry.
+            var frame = projected is { } current && current.Fence.Id == fence.Id ? current :
+                Inputs.TryGetValue(surface.Frame, out var input) ? input.Input.Presented : null;
+            var (left, top, right, bottom) = frame is { } state &&
+                state.ExplorerGeneration == ExplorerGeneration && state.TopologyGeneration == TopologyGeneration &&
+                ReferenceEquals(state.Fence, fence) && state.Scale == scale && state.Height == visibleHeight
+                ? state.ShellClip(_iconArea)
+                : FenceFrame.ShellClip(fence, scale, visibleHeight, _iconArea);
             uint flags = 0;
             if (fence.IsCollapsed && !animating) flags |= FenceClipDescriptor.FlagCollapsed;
             if (!animating && !fence.IsSearch && !fence.IsCollapsed &&
                 (scrollableFences?.Contains(fence.Id) ?? FenceScrollGeometry.MaxOffset(fence, IconMetrics, scale) > 1))
                 flags |= FenceClipDescriptor.FlagScrollable;
             if (animating) flags |= FenceClipDescriptor.FlagAnimating;
-            descriptors[i] = new() { Left = left, Top = top, Right = Math.Max(left, right), Bottom = Math.Max(top, bottom), Flags = flags };
+            descriptors[i] = new() { Left = left, Top = top, Right = right, Bottom = bottom, Flags = flags };
 
             var collapsedAndIdle = fence.IsCollapsed && !animating;
             var rule = collapsedAndIdle ? ShellHookBridge.ItemRuleHidden : (byte)(ShellHookBridge.ItemRuleClipBase + i);

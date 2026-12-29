@@ -18,9 +18,11 @@ public static class FenceInteractionGeometry
     public const double HeaderHeight = 36, Border = 6, ButtonWidth = 32, MinimumWidth = 180, MinimumHeight = 90;
     public static double VisibleHeight(Fence fence, double scale) => fence.IsCollapsed ? HeaderHeight * scale : fence.Height;
 
-    public static FenceHit HitTest(Fence fence, double x, double y, double scale)
+    public static FenceHit HitTest(Fence fence, double x, double y, double scale) =>
+        HitTest(fence, x, y, scale, VisibleHeight(fence, scale));
+
+    internal static FenceHit HitTest(Fence fence, double x, double y, double scale, double height)
     {
-        var height = VisibleHeight(fence, scale);
         if (x < 0 || y < 0 || x >= fence.Width || y >= height) return FenceHit.None;
         var edge = Border * scale;
         var hit = x < edge ? FenceHit.Left : x >= fence.Width - edge ? FenceHit.Right : FenceHit.None;

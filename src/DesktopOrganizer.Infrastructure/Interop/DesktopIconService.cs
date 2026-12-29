@@ -11,13 +11,9 @@ namespace DesktopOrganizer.Infrastructure.Interop;
 public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSelectionReader, IDesktopDropPositioner, IDesktopDropReconciler, IDesktopPositionDiagnostics, IDesktopIconAnimationPositioner, IDesktopItemConcealment, IDisposable
 {
     private readonly NativeStaWorker _worker;
-    private readonly DesktopDiscovery _discovery;
+    private readonly SessionOwner _sessions;
     private readonly ILogger<DesktopIconService> _logger;
-    private Session? _session;
     private string? _lastError;
-    private int _bindingFailures;
-    private bool _rebind;
-    private void TrackFailure(int hr) => _rebind |= ShellViewLease.Rebind(hr, ++_bindingFailures);
     private bool _disposed;
     private long _positionBatches, _redrawCompletions;
     private readonly ExplorerInteractionTrace? _trace;
@@ -34,12 +30,14 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
     }
     public DesktopIconService(ILogger<DesktopIconService> logger, ILogger<DesktopDiscovery> discoveryLogger, ExplorerInteractionTrace? interactionTrace = null, string? concealmentJournal = null)
     {
-        _logger = logger; _discovery = new(discoveryLogger); _trace = interactionTrace;
+        _logger = logger; _trace = interactionTrace;
         _concealmentPath = concealmentJournal is null ? null : Path.GetFullPath(concealmentJournal); LoadConcealment();
+        _sessions = new(new DesktopDiscovery(discoveryLogger), logger, _concealmentPath, _trace,
+            () => Interlocked.Increment(ref _positionBatches), () => Interlocked.Increment(ref _redrawCompletions));
         _worker = new NativeStaWorker(() =>
         {
-            foreach (var animation in _animations.ToArray()) animation.ReleaseOnWorker();
-            _session?.Dispose(); _session = null;
+            try { foreach (var animation in _animations.ToArray()) animation.ReleaseOnWorker(); }
+            finally { _sessions.Dispose(); }
         });
     }
     internal DesktopHandles? LastInventoryView { get; private set; }
@@ -48,16 +46,9 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         try
         {
             var session = GetSession(inventory: true);
-            if (_rebind && _animations.Count == 0)
-            {
-                session.Rebind();
-                _rebind = false;
-                _bindingFailures = 0;
-            }
             var result = session.Read(cancellationToken);
             LastInventoryView = session.Handles;
-            if (session.BindingError is { } hr) TrackFailure(hr);
-            else _bindingFailures = 0;
+            _sessions.Observe(session.BindingError);
             if (result.Error != _lastError)
             {
                 if (result.Error is not null) _logger.LogWarning(
@@ -71,14 +62,10 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         catch (OperationCanceledException) { throw; }
         catch (Exception error)
         {
-            TrackFailure(error.HResult);
-            if (_lastError != error.Message) _logger.LogWarning("Desktop inventory unavailable. HRESULT={Code}, failures={Failures}", error.HResult, _bindingFailures);
+            var failed = _sessions.Failure(error);
+            if (_lastError != error.Message) _logger.LogWarning(error, "Desktop inventory unavailable. Failures={Count}", _sessions.Failures);
             _lastError = error.Message;
-            // A transient read failure must not restore snap-to-grid and reflow parked items during a drag.
-            if (_session is not null && _discovery.Validate(_session.Handles))
-                return new DesktopIconSnapshot(true, false, [], IconGridMetrics.Default, error.Message) { Retryable = error is not UnauthorizedAccessException };
-            _session?.Dispose(); _session = null;
-            return new DesktopIconSnapshot(false, false, [], IconGridMetrics.Default, error.Message);
+            return failed;
         }
     }, cancellationToken);
 
@@ -131,7 +118,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         private void Validate()
         {
             ObjectDisposedException.ThrowIf(_disposed || _owner._disposed, this);
-            if (_owner._session != _session || !_owner._discovery.Validate(_session.Handles))
+            if (!_owner._sessions.IsCurrent(_session))
                 throw new InvalidOperationException("Animation lost its validated Shell view.");
         }
         public Task PositionAsync(IReadOnlyList<DesktopIconTarget> targets, CancellationToken cancellationToken = default) =>
@@ -182,7 +169,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             if (_disposed) return;
             try
             {
-                if (_pendingRedraw && _owner._session == _session && _owner._discovery.Validate(_session.Handles))
+                if (_pendingRedraw && _owner._sessions.IsCurrent(_session))
                     _session.CompleteAnimationRedraw();
             }
             catch (Exception error) { _owner._logger.LogWarning(error, "Animation Shell redraw could not finish during cleanup"); }
@@ -203,23 +190,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
     {
         if (FileSystemOnly) throw new InvalidOperationException("Explorer access disabled.");
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_session is not null && _discovery.Validate(_session.Handles))
-        {
-            if (_rebind && !inventory) throw new InvalidOperationException("Shell inventory refresh required before reuse.");
-            return _session;
-        }
-        _session?.Dispose(); _session = null;
-        var handles = _discovery.Find() ?? throw new InvalidOperationException("Validated desktop icon ListView unavailable.");
-        var leasePath = _concealmentPath is null ? null : Path.Combine(Path.GetDirectoryName(_concealmentPath)!, "shell-view.json");
-        using var process = Process.GetProcessById((int)handles.ProcessId);
-        var started = process.StartTime.ToUniversalTime().Ticks;
-        var lease = new ShellViewLease(leasePath, new(handles.ProcessId, started, handles.DefView, handles.IconList),
-            prior => (prior.Process == handles.ProcessId && prior.Started != started) ||
-                ExplorerIconLayer.TargetGone((nint)prior.List, prior.Process));
-        _session = new Session(handles, _logger, () => Interlocked.Increment(ref _positionBatches),
-            () => Interlocked.Increment(ref _redrawCompletions), _trace, lease, _discovery);
-        _bindingFailures = 0; _rebind = false;
-        return _session;
+        return _sessions.Acquire(inventory, _animations.Count != 0);
     }
     internal Task RestoreViewAsync(CancellationToken token) =>
         _worker.Run(() => { GetSession().RecoverView(); return true; }, token);
