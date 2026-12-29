@@ -1,3 +1,4 @@
+using System.Text;
 using DesktopOrganizer.Core.Localization;
 using DesktopOrganizer.Core.Models;
 
@@ -16,7 +17,7 @@ public static class FenceAutoSort
     public static IReadOnlyList<string> Parse(string? text)
     {
         var result = new List<string>();
-        foreach (var raw in (text ?? "").Split(Separators, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var raw in Tokens(text ?? ""))
         {
             var pattern = raw.Contains('*') || raw.Contains('?') ? raw : raw.StartsWith('.') ? "*" + raw : "*." + raw;
             Validate(pattern);
@@ -25,7 +26,33 @@ public static class FenceAutoSort
         if (result.Count > MaxPatterns) throw new ArgumentException(Texts.F("Не более {0} правил авто-сортировки.", MaxPatterns));
         return result;
     }
-    public static string Format(IEnumerable<string> patterns) => string.Join("; ", patterns);
+    private static IEnumerable<string> Tokens(string text)
+    {
+        var quoted = false;
+        var word = new StringBuilder();
+        foreach (var ch in text)
+        {
+            if (ch == '"') { quoted = !quoted; continue; }
+            if (!quoted && Separators.Contains(ch))
+            {
+                if (word.Length != 0) { yield return word.ToString(); word.Clear(); }
+            }
+            else word.Append(ch);
+        }
+        if (quoted) throw new ArgumentException(Texts.T("Закройте кавычки в маске."));
+        if (word.Length != 0) yield return word.ToString();
+    }
+
+    public static string Format(IEnumerable<string> patterns) =>
+        string.Join("; ", patterns.Select(p => p.IndexOfAny(Separators) >= 0 ? $"\"{p}\"" : p));
+
+    public static bool Eligible(string identity)
+    {
+        if (identity.StartsWith("::", StringComparison.Ordinal) || identity.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)) return false;
+        var name = Path.GetFileName(identity);
+        return !name.StartsWith("~$", StringComparison.Ordinal) && !name.EndsWith('~') &&
+            Path.GetExtension(name).ToLowerInvariant() is not (".tmp" or ".part" or ".crdownload" or ".download" or ".partial");
+    }
 
     public static void Validate(string pattern)
     {
@@ -41,7 +68,7 @@ public static class FenceAutoSort
     }
 
     public static Fence? TargetFor(IReadOnlyList<Fence> fences, string identity) =>
-        fences.FirstOrDefault(f => f.AutoSort.Any(p => Matches(identity, p)));
+        Eligible(identity) ? fences.FirstOrDefault(f => !f.IsSearch && f.AutoSort.Any(p => Matches(identity, p))) : null;
 
     public static IReadOnlyList<Fence> AssignNew(IReadOnlyList<Fence> fences, IReadOnlyList<DesktopIcon> newcomers,
         IconGridMetrics metrics, Func<Fence, double> scaleFor, bool allowScroll = false)
@@ -66,9 +93,10 @@ public static class FenceAutoSort
         int t = 0, p = 0, star = -1, mark = 0;
         while (t < text.Length)
         {
-            if (p < pattern.Length && (pattern[p] == '?' || char.ToUpperInvariant(pattern[p]) == char.ToUpperInvariant(text[t]))) { t++; p++; }
+            if (p < pattern.Length && pattern[p] == '?') { t += char.IsSurrogatePair(text[t], t + 1 < text.Length ? text[t + 1] : '\0') ? 2 : 1; p++; }
+            else if (p < pattern.Length && pattern[p] != '*' && char.ToUpperInvariant(pattern[p]) == char.ToUpperInvariant(text[t])) { t++; p++; }
             else if (p < pattern.Length && pattern[p] == '*') { star = p++; mark = t; }
-            else if (star >= 0) { p = star + 1; t = ++mark; }
+            else if (star >= 0) { p = star + 1; mark += mark + 1 < text.Length && char.IsSurrogatePair(text[mark], text[mark + 1]) ? 2 : 1; t = mark; }
             else return false;
         }
         while (p < pattern.Length && pattern[p] == '*') p++;

@@ -150,11 +150,14 @@ public sealed partial class DesktopIconService
         {
             foreach (var variable in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
                 Add(Environment.GetEnvironmentVariable(variable));
-            using var manager = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager");
-            foreach (var provider in manager?.GetSubKeyNames() ?? [])
+            foreach (var hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
             {
-                using var users = manager!.OpenSubKey(provider + @"\UserSyncRoots");
-                foreach (var user in users?.GetValueNames() ?? []) Add(users!.GetValue(user) as string);
+                using var manager = hive.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager");
+                foreach (var provider in manager?.GetSubKeyNames() ?? [])
+                {
+                    using var users = manager!.OpenSubKey(provider + @"\UserSyncRoots");
+                    foreach (var user in users?.GetValueNames() ?? []) Add(users!.GetValue(user) as string);
+                }
             }
             return roots.ToArray();
         }

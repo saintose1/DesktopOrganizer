@@ -116,12 +116,17 @@ public sealed class FenceMembershipTests
     }
 
     [Fact]
-    public void CyclicRenameNotificationsCannotDeleteAnAssignment()
+    public void ConfirmedRemovalWinsOverCyclicRename()
     {
         var original = Group("A");
         var result = FenceIconLayout.ReconcileMembership([original], Snapshot(), Missing("A"),
             Aliases(("A", "B"), ("B", "A")), _ => 1);
-        Assert.Same(original, Assert.Single(result));
+        Assert.Empty(Assert.Single(result).Icons);
+        var retained = FenceIconLayout.ReconcileMembership([original], Snapshot(), Missing(), Aliases(("A", "B"), ("B", "A")), _ => 1);
+        Assert.Same(original, Assert.Single(retained));
+        var renamed = FenceIconLayout.ReconcileMembership([original], Snapshot("a") with { Icons = [Icon("a", "new")] },
+            Missing(), Aliases(("A", "a")), _ => 1);
+        Assert.Equal("new", Assert.Single(Assert.Single(renamed).Icons).DisplayName);
     }
 
     [Theory]

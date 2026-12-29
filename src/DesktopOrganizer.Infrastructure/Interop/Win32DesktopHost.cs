@@ -140,6 +140,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
         HoverPointerMoved.Invoke(pointer.Point, pointer.OnDesktop);
     }
     public void CheckExplorerGesture() => _iconEvents.CheckGesture();
+    internal ExplorerDrop? TakeExternalDrop() => _iconEvents.TakeExternalDrop();
     public bool HasExplorerGesture => _iconEvents.GestureActive;
     public void SetSelectionReader(IDesktopSelectionReader? reader) => _iconEvents.SelectionReader = reader;
     public event Action<Fence>? CollapseRequested;

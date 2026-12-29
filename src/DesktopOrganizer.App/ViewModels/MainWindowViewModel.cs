@@ -37,6 +37,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         private set
         {
             if (!SetProperty(ref _page, value)) return;
+            if (!IsRulesPage) CancelRulePreview();
             OnPropertyChanged(nameof(IsOverviewPage)); OnPropertyChanged(nameof(IsFencesPage));
             OnPropertyChanged(nameof(IsRulesPage)); OnPropertyChanged(nameof(IsSettingsPage));
         }
@@ -128,7 +129,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (parameter is Guid id && _fences.FirstOrDefault(f => f.Id == id) is { } fence) SelectedFence = fence;
             Page = AppPage.Fences;
         });
-        AddRuleCommand = new(AddRule, () => CanEditRules);
+        AddRuleCommand = new(AddRule, () => CanEditRules && RuleTargets.Any(f => f.Id == _newRuleFenceId));
         RemoveRuleCommand = new(RemoveRule, parameter => CanEditRules && parameter is RuleRow);
         Fences = new ReadOnlyObservableCollection<Fence>(_fences);
         CreateCommand = new RelayCommand(Create, () => _canWrite && _interactionOriginal is null && _desktop?.IsPresentingTransition != true);
@@ -437,7 +438,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         else
         {
-            _desktopNames = [];
+            CancelRulePreview();
             RulePreview.Clear();
         }
     }
@@ -463,6 +464,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
     public void Dispose()
     {
+        CancelRulePreview();
         Texts.LanguageChanged -= OnLanguageChanged;
         if (_desktop is not null)
         {

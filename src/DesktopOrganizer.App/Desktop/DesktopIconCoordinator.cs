@@ -187,6 +187,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             _pending?.Dispose(); _pending = null;
             _matched = new(FenceIconLayout.IdentityComparer);
             _host.SetIcons(_matched);
+            _renames.Clear();
             _scrollOffsets.Clear();
         }
         if (_host.Handles is not null)
@@ -199,11 +200,15 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     }
     private void OnIconRenamed(string before, string after)
     {
-        if (!_fences.SelectMany(f => f.Icons).Any(i => FenceIconLayout.IdentityComparer.Equals(i.StableId, before)) &&
-            !_renames.Values.Contains(before, FenceIconLayout.IdentityComparer)) return;
-        foreach (var original in _renames.Where(p => FenceIconLayout.IdentityComparer.Equals(p.Value, before)).Select(p => p.Key).ToArray())
+        var comparer = FenceIconLayout.IdentityComparer;
+        var assigned = _fences.SelectMany(f => f.Icons).Any(i => comparer.Equals(i.StableId, before));
+        var sources = _renames.Where(p => comparer.Equals(p.Value, before)).Select(p => p.Key).ToArray();
+        if (!assigned && sources.Length == 0) return;
+        foreach (var original in sources)
+        {
             _renames[original] = after;
-        _renames[before] = after;
+        }
+        if (assigned) _renames[before] = after;
         _revision++; // Invalidate a proposal computed before a newer native rename pair.
         RequestObservation();
     }
@@ -349,7 +354,18 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             }
             if (available) await ReparkStrandedAsync(snapshot);
             if (available) RepairExpandedDrift();
-            if (available) await AutoSortNewItemsAsync(snapshot);
+            if (available && !Busy() && _host.TakeExternalDrop() is { } external &&
+            FenceIconLayout.DropTarget(_fences, external.Point, _host.GetScale) is not null)
+        {
+            var newItems = snapshot.Icons.Where(i => _baseline.Pending(i.StableId)).ToArray();
+            if (ConfirmedExternal(external, newItems) && !external.DraggedIds.Any(id => _renames.Values.Contains(id, FenceIconLayout.IdentityComparer)))
+            {
+                await ReconcileDropAsync(external);
+                return;
+            }
+            SetStatus(Texts.T("Для добавления перетащите значок с рабочего стола в группу."));
+        }
+        if (available) await AutoSortNewItemsAsync(snapshot);
             if (available) await SettleConcealmentAsync();
             if (available) await ReconcileMembershipAsync(snapshot);
         }
@@ -405,7 +421,12 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         var scales = source.ToDictionary(f => f.Id, _host.GetScale);
         var monitors = _monitors.ToArray(); var renames = new Dictionary<string, string>(_renames, FenceIconLayout.IdentityComparer);
         IReadOnlyList<Fence> changed = FenceIconLayout.ReconcileMembership(source, snapshot, confirmed, renames, f => scales[f.Id], allowScroll);
-        if (SameState(source, changed)) return;
+        if (SameState(source, changed))
+        {
+            foreach (var id in renames.Keys.Where(id => present.ContainsKey(id) || _previousMissing.Contains(id) && confirmed.Contains(id)))
+                _renames.Remove(id);
+            return;
+        }
         _state = CoordinatorState.ApplyingLayout;
         try
         {
@@ -422,7 +443,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                 canRollback: () => CanRollback(sequence, revision));
             ApplySnapshot(positioned);
             var assigned = _fences.SelectMany(f => f.Icons).Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
-            foreach (var alias in renames.Keys.Where(id => !assigned.Contains(id))) _renames.Remove(alias);
+            foreach (var alias in renames.Keys.Where(id => !assigned.Contains(id) || _matched.ContainsKey(id))) _renames.Remove(alias);
+            _baseline.Accept(assigned);
             _removed.RemoveWhere(id => !assigned.Contains(id));
             _logger.LogInformation("Explorer membership reconciled: ConfirmedMissing={Missing}; RenamePairs={Renamed}; Assigned={Assigned}",
                 confirmed.Count, renames.Count, assigned.Count);

@@ -134,6 +134,7 @@ internal sealed class HiddenItemFile : IDisposable
     internal bool SetHidden(bool hide)
     {
         if (!Refresh()) return false;
+        // Recheck the same handle after the journal write, immediately before changing attributes.
         if (Hidden == hide) return !hide; // Never adopt a concurrently hidden file.
         var next = Attributes & ~(FileAttributes.Normal | FileAttributes.Hidden);
         if (hide) next |= FileAttributes.Hidden;

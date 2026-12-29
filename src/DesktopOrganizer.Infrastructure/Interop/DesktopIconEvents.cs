@@ -24,6 +24,28 @@ internal sealed class DesktopIconEvents : IDisposable
     private nint _receiver;
     private bool _desktopPress;
     private uint _oleThread;
+    private uint _externalThread;
+    private long _externalRelease;
+    private bool _externalEnded;
+    private DesktopPoint _externalPoint;
+    private readonly HashSet<string> _created = new(FenceIconLayout.IdentityComparer);
+
+    private void ResetExternal()
+    {
+        _externalThread = 0;
+        _externalRelease = 0;
+        _externalEnded = false;
+        _created.Clear();
+    }
+
+    internal ExplorerDrop? TakeExternalDrop()
+    {
+        if (!_externalEnded || _externalRelease == 0) return null;
+        var ids = _created.ToArray();
+        var timely = Stopwatch.GetElapsedTime(_externalRelease) < TimeSpan.FromSeconds(2);
+        ResetExternal();
+        return timely && ids.Length > 0 ? new ExplorerDrop(ids, ids[0], _externalPoint, true) : null;
+    }
     private long _releasedAt;
 
     internal static bool LostRelease(bool validHost, bool interactive, bool pressed, bool capture, bool ole, TimeSpan quiet) =>
@@ -159,11 +181,23 @@ internal sealed class DesktopIconEvents : IDisposable
         if ((buttons & 1) != 0)
         {
             var target = NativeMethods.WindowFromPoint(point);
+            ResetExternal();
             var onDesktop = target == _handles.IconList || target == _handles.DefView;
             if (onDesktop) BeginPress(point);
         }
         if (_desktopPress && !_dragNotified &&
             (Math.Abs((long)point.X - _pressPoint.X) > _dragX || Math.Abs((long)point.Y - _pressPoint.Y) > _dragY)) NotifyDrag();
+        if ((buttons & 2) != 0 && !_desktopPress && _externalThread != 0)
+        {
+            var target = NativeMethods.WindowFromPoint(point);
+            if (target == _handles.IconList || target == _handles.DefView)
+            {
+                _externalPoint = new(point.X, point.Y);
+                _externalRelease = Stopwatch.GetTimestamp();
+                Changed?.Invoke();
+            }
+            else ResetExternal();
+        }
         if ((buttons & 2) != 0 && _desktopPress) // RI_MOUSE_LEFT_BUTTON_UP
         {
             _desktopPress = false;
@@ -193,6 +227,18 @@ internal sealed class DesktopIconEvents : IDisposable
     {
         var handles = _handles;
         if (handles is null || !NativeMethods.IsWindow(handles.IconList)) return;
+        if (kind == 0xE && !_desktopPress && NativeMethods.ClassOf(NativeMethods.GetAncestor(window, 2)) == "CabinetWClass")
+        {
+            ResetExternal();
+            _externalThread = thread;
+            return;
+        }
+        if (kind == 0xF && thread != 0 && thread == _externalThread)
+        {
+            _externalEnded = true;
+            Changed?.Invoke();
+            return;
+        }
         if (kind >= 0x8000 && window != handles.IconList) return;
         if (kind is 0x8000 or 0x8001 or 0x800C && (objectId != -4 || childId <= 0)) return; // OBJID_CLIENT item only
         // OLE owns capture on its own window during a drag; its CAPTUREEND marks the end of Explorer's drop.
@@ -245,7 +291,7 @@ internal sealed class DesktopIconEvents : IDisposable
         try
         {
             if (token == 0) { Changed?.Invoke(); return; }
-            if (pidls != 0 && (kind & (0x1 | 0x4 | 0x10 | 0x20000)) != 0)
+            if (pidls != 0 && (kind & (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20000)) != 0)
             {
                 var oldPidl = Marshal.ReadIntPtr(pidls); var newPidl = Marshal.ReadIntPtr(pidls, IntPtr.Size);
                 if (oldPidl != 0) before = ShellFolderView.Name(oldPidl, 0x80028000);
@@ -256,6 +302,11 @@ internal sealed class DesktopIconEvents : IDisposable
         finally { if (token != 0) SHChangeNotification_Unlock(token); }
         try
         {
+            if (before is not null && (kind & (0x2 | 0x8)) != 0 && _externalThread != 0)
+            {
+                if (_created.Count >= 256) ResetExternal();
+                else _created.Add(before);
+            }
             if (before is not null && after is not null) Renamed?.Invoke(before, after);
             if (before is not null && (kind & (0x4 | 0x10)) != 0) Removed?.Invoke(before);
             Changed?.Invoke();
@@ -265,6 +316,7 @@ internal sealed class DesktopIconEvents : IDisposable
     public void Dispose()
     {
         CancelPress();
+        ResetExternal();
         foreach (var notification in _shellNotifications)
         {
             SHChangeNotifyDeregister(notification.Registration);

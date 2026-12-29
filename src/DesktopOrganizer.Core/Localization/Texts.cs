@@ -36,6 +36,11 @@ public static class Texts
         ["Не удалось проверить или записать журнал скрытых значков."] = "Unable to verify or save the hidden item journal.",
         ["Не все значки удалось вернуть. Журналы сохранены. После выхода запустите DesktopOrganizer.App.exe --RestoreHidden=true для проверки скрытых файлов и откройте приложение для повтора размещения."] = "Some icons could not be restored. Recovery records were kept. After exit, run DesktopOrganizer.App.exe --RestoreHidden=true to review hidden files and reopen the app to retry placement.",
         ["Часть значков не удалось вернуть. Проверьте доступ к файлам и повторите восстановление."] = "Some icons could not be restored. Check file access and retry recovery.",
+        ["Закройте кавычки в маске."] = "Close the quotation marks in the pattern.",
+        ["Сначала создайте обычную группу."] = "Create a non-search group first.",
+        ["Список неполный."] = "Partial list.",
+        ["Совпадения по имени. Правила применяются только к новым объектам."] = "Name matches. Rules apply only to new items.",
+        ["Для добавления перетащите значок с рабочего стола в группу."] = "To add an item, drag it from the desktop into a group.",
         // Main window
         ["Свернуть окно"] = "Minimize window",
         ["Развернуть окно"] = "Maximize window",

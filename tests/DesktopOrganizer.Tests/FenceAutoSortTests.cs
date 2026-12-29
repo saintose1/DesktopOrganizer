@@ -43,6 +43,54 @@ public sealed class FenceAutoSortTests
     }
 
     [Fact]
+    public void QuotedPatternsRoundTripAndQuestionMarkConsumesOneUnicodeScalar()
+    {
+        string[] rules = ["Мои фото*.jpg", "Отчёт, 1*", "*.ТХТ", "a?b"];
+        Assert.Equal(rules, FenceAutoSort.Parse(FenceAutoSort.Format(rules)));
+        Assert.True(FenceAutoSort.Matches("a🌍b", "a?b"));
+        Assert.Throws<ArgumentException>(() => FenceAutoSort.Parse("\"abc"));
+        Assert.Throws<ArgumentException>(() => FenceAutoSort.Parse(string.Join(';', Enumerable.Range(0, 33).Select(i => $"item{i}*"))));
+    }
+
+    [Theory]
+    [InlineData("file.tmp")]
+    [InlineData("file.part")]
+    [InlineData("file.crdownload")]
+    [InlineData("::{virtual}")]
+    public void BroadMaskDoesNotCaptureUnfinishedOrVirtualItems(string id)
+    {
+        var group = new Fence(Guid.NewGuid(), "All", 0, 0, 300, 300, autoSort: ["*"]);
+        Assert.Null(FenceAutoSort.TargetFor([group], id));
+        Assert.Same(group, FenceAutoSort.TargetFor([group], "file.pdf"));
+    }
+
+    [Fact]
+    public void ExternalDropRequiresTheCompleteCreatedSetAndRelease()
+    {
+        var drop = new ExplorerDrop(["a", "b"], "a", new(1, 1), true);
+        Assert.True(App.Desktop.DesktopIconCoordinator.ConfirmedExternal(drop, [Icon("a"), Icon("b")]));
+        Assert.False(App.Desktop.DesktopIconCoordinator.ConfirmedExternal(drop, [Icon("a"), Icon("c")]));
+        Assert.False(App.Desktop.DesktopIconCoordinator.ConfirmedExternal(drop with { Point = new(101, 2) }, [Icon("a"), Icon("b")]));
+    }
+
+    [Fact]
+    public void RulesExcludeSearchAndKeepDraftUntilOrdinaryTargetExists()
+    {
+        using var root = new TestDirectory();
+        var store = new JsonFenceStore(root.DirectoryPath, NullLogger<JsonFenceStore>.Instance);
+        store.Save([new Fence(Guid.NewGuid(), "Search", 0, 0, 320, 220, isSearch: true)]);
+        using var vm = new App.ViewModels.MainWindowViewModel(store, NullLogger<App.ViewModels.MainWindowViewModel>.Instance);
+        vm.OpenRulesCommand.Execute(null);
+        vm.NewRuleMask = "*.png";
+        Assert.Empty(vm.RuleTargets);
+        Assert.False(vm.AddRuleCommand.CanExecute(null));
+        Assert.Equal("*.png", vm.NewRuleMask);
+        var preview = App.ViewModels.MainWindowViewModel.ReadDesktopNames(TestContext.Current.CancellationToken,
+            [root.DirectoryPath, Path.Combine(root.DirectoryPath, "missing")]);
+        Assert.True(preview.Partial);
+    }
+
+    [Fact]
     public void ParseNormalizesExtensionsAndKeepsWildcards()
     {
         Assert.Equal(["*.png", "*.jpg", "Steam*", "*.lnk"], FenceAutoSort.Parse("png; .jpg, Steam*  *.lnk png"));

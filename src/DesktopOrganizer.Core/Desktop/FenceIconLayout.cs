@@ -105,11 +105,17 @@ public static class FenceIconLayout
                 var renamed = icon.StableId;
                 var visited = new HashSet<string>(IdentityComparer);
                 while (renames.TryGetValue(renamed, out var next) && visited.Add(renamed)) renamed = next;
-                if (visited.Contains(renamed)) { remaining.Add(icon); continue; }
+                if (present.TryGetValue(icon.StableId, out var current))
+                {
+                    remaining.Add(renames.ContainsKey(icon.StableId) && (current.StableId != icon.StableId || current.DisplayName != icon.DisplayName)
+                        ? new(current.StableId, current.DisplayName, icon.OffsetX, icon.OffsetY) : icon);
+                    continue;
+                }
+                if (visited.Contains(renamed)) renamed = icon.StableId;
                 if (!IdentityComparer.Equals(renamed, icon.StableId) && !present.ContainsKey(icon.StableId) &&
                     present.TryGetValue(renamed, out var item) && !assigned.Contains(renamed))
                 {
-                    remaining.Add(new(renamed, item.DisplayName, icon.OffsetX, icon.OffsetY));
+                    remaining.Add(new(item.StableId, item.DisplayName, icon.OffsetX, icon.OffsetY));
                     assigned.Add(renamed);
                 }
                 else if (!missing.Contains(icon.StableId) || present.ContainsKey(icon.StableId)) remaining.Add(icon);

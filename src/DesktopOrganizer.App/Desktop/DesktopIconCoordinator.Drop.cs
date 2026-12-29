@@ -65,6 +65,14 @@ public sealed partial class DesktopIconCoordinator
         }
         finally { if (_state == CoordinatorState.ApplyingLayout) _state = CoordinatorState.Observing; }
     }
+    internal static bool ConfirmedExternal(ExplorerDrop drop, IReadOnlyList<DesktopIcon> arrivals)
+    {
+        if (!drop.DesktopTarget || arrivals.Count != drop.DraggedIds.Count || arrivals.Count == 0) return false;
+        var present = FenceIconLayout.Match(arrivals);
+        return present.Count == arrivals.Count && drop.DraggedIds.All(id => present.ContainsKey(id) && FenceAutoSort.Eligible(id)) &&
+            arrivals.Any(icon => icon.Bounds.Contains(drop.Point));
+    }
+
     private bool DropAffectsFence(ExplorerDrop drop) => FenceIconLayout.DropTarget(_fences, drop.Point, _host.GetScale) is not null ||
         _fences.SelectMany(f => f.Icons).Any(i => drop.DraggedIds.Contains(i.StableId, FenceIconLayout.IdentityComparer));
     private async Task ReconcileDropAsync(ExplorerDrop drop)
