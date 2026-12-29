@@ -1,15 +1,75 @@
+<div align="center">
+
+<img src="docs/images/icon-512.png" alt="DesktopOrganizer" width="84" height="84" />
+
 # DesktopOrganizer
 
+**Free, open-source desktop icon organizer for Windows 10/11 — real Explorer icons, rounded translucent groups, scrolling, Quick-Hide, and Neutral Graphite UI.**
+
+**Бесплатный open-source органайзер значков рабочего стола Windows 10/11: настоящие значки Проводника, скруглённые полупрозрачные группы, прокрутка колёсиком, Quick-Hide и интерфейс Neutral Graphite.**
+
 [![Build](https://github.com/saintose1/DesktopOrganizer/actions/workflows/build.yml/badge.svg)](https://github.com/saintose1/DesktopOrganizer/actions/workflows/build.yml)
-[MIT](LICENSE) · [Режимы / Modes](#modes) · [Русский](#ru) · [English](#en) · [Восстановление / Recovery](docs/RECOVERY.md) · [Сборка / Build](#build)
+[![Latest Release](https://img.shields.io/github/v/release/saintose1/DesktopOrganizer?label=Release&color=171717)](https://github.com/saintose1/DesktopOrganizer/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-4CC38A.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-26262A.svg)](https://github.com/saintose1/DesktopOrganizer/releases/latest)
 
-![DesktopOrganizer](src/DesktopOrganizer.App/Assets/Branding/tray-preview.png)
+[**⬇ Скачать последнюю версию / Download Latest Release (v0.8.0)**](https://github.com/saintose1/DesktopOrganizer/releases/latest)
 
-DesktopOrganizer собирает настоящие значки Проводника в группы на рабочем столе Windows 10/11 x64. По умолчанию приложение пытается загрузить **нативную DLL внутрь `explorer.exe`**. Чтобы посмотреть только интерфейс, используйте `--NoDesktop=true` с отдельной папкой данных.
+[Режимы / Modes](#modes) · [Что нового в 0.8.0](#whats-new) · [Русский](#ru) · [English](#en) · [Восстановление / Recovery](docs/RECOVERY.md) · [Сборка / Build](#build)
 
-DesktopOrganizer groups real Explorer icons on Windows 10/11 x64. By default it attempts to load **a native DLL inside `explorer.exe`**. To preview the interface alone, use `--NoDesktop=true` with a separate data folder.
+</div>
 
-Этот документ описывает исходники ветки. Статус испытаний и ограничения перед выпуском приведены в [ROADMAP.md](ROADMAP.md). / This guide describes this source tree. See the [roadmap](ROADMAP.md) for outstanding acceptance tests. Check the version and revision of any downloaded build.
+---
+
+<div align="center">
+
+### Группы на рабочем столе / Desktop Fences in Action
+*Hover-раскрытие с попиксельной обрезкой (`NM_CUSTOMDRAW`), прокрутка колёсиком внутри компактной группы и мгновенный Quick-Hide по двойному клику.*
+
+<img src="docs/images/demo-desktop-fences.gif" alt="DesktopOrganizer Fences: hover expand, mouse-wheel scrolling, and Quick-Hide" width="800" />
+
+### Интерфейс v0.8.0 — Neutral Graphite Dark & Neutral Light
+*Карта рабочего стола, живой предпросмотр рамок, автосортировка с предпросмотром совпадений и мгновенное переключение тёмной и светлой тем.*
+
+<img src="docs/images/demo-ui-tour.gif" alt="DesktopOrganizer v0.8.0 UI tour: Overview, Groups editor, Rules, and Dark/Light theme switch" width="840" />
+
+</div>
+
+<table>
+  <tr>
+    <td align="center" width="33.3%">
+      <a href="docs/images/preview-overview-dark.png"><img src="docs/images/preview-overview-dark.png" alt="Overview — Neutral Graphite Dark" /></a><br/>
+      <sub><b>Обзор / Overview</b> · Neutral Graphite Dark</sub>
+    </td>
+    <td align="center" width="33.3%">
+      <a href="docs/images/preview-editor-dark.png"><img src="docs/images/preview-editor-dark.png" alt="Groups & Live Editor — Neutral Graphite Dark" /></a><br/>
+      <sub><b>Редактор / Groups Editor</b> · Live Preview</sub>
+    </td>
+    <td align="center" width="33.3%">
+      <a href="docs/images/preview-overview-light.png"><img src="docs/images/preview-overview-light.png" alt="Overview — Neutral Light" /></a><br/>
+      <sub><b>Светлая тема / Light Mode</b> · Neutral Light</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+> DesktopOrganizer собирает настоящие значки Проводника в группы на рабочем столе Windows 10/11 x64. По умолчанию приложение пытается загрузить **нативную DLL внутрь `explorer.exe`**. Чтобы посмотреть только интерфейс, используйте `--NoDesktop=true` с отдельной папкой данных.
+>
+> DesktopOrganizer groups real Explorer icons on Windows 10/11 x64. By default it attempts to load **a native DLL inside `explorer.exe`**. To preview the interface alone, use `--NoDesktop=true` with a separate data folder.
+>
+> Этот документ описывает исходники ветки. Статус испытаний и ограничения перед выпуском приведены в [ROADMAP.md](ROADMAP.md). / This guide describes this source tree. See the [roadmap](ROADMAP.md) for outstanding acceptance tests. Check the version and revision of any downloaded build.
+
+<a id="whats-new"></a>
+## Что нового в 0.8.0 / What’s New in 0.8.0
+
+- **Новый интерфейс Neutral Graphite Dark и Neutral Light** — переработаны все экраны, добавлена «Карта рабочего стола» на Обзоре, быстрый фокус поиска `Ctrl+K`, живой предпросмотр рамки в редакторе, новые векторные иконки категорий, приложения и системного трея, а также поддержка системной высокой контрастности Windows.
+- **Протокол ShellHook v2 и безопасность Explorer** — условная безопасная выгрузка `DesktopOrganizer.ShellHook.dll`, арбитраж одного владельца рабочего стола, защита от повторного входа и случайных клавиатурных команд по скрытым значкам, встроенная проверка SHA-256 бинарника.
+- **Надёжные журналы восстановления и обновление** — запись `parked-icons.json` v2 до перемещения, проверка файловой идентичности в `hidden-icons.json` v2, автоматическая проекция групп при отключении монитора, безопасное обслуживание в установщике и повторный запуск с активацией открытого окна.
+
+- **New Neutral Graphite Dark & Neutral Light UI** — redesigned all screens, added the Overview Desktop Map, `Ctrl+K` search focus, top live Fence preview in the editor, crisp new vector category/app/tray icons, and Windows High Contrast support.
+- **ShellHook v2 & Explorer stability** — safe conditional DLL detach/unload, single desktop owner arbitration, reentrancy protection, keyboard selection safety for hidden/scrolled icons, and built-in SHA-256 DLL verification.
+- **Crash-safe recovery & upgrades** — pre-positioning `parked-icons.json` v2 intent journal, file-identity verified `hidden-icons.json` v2, automatic multi-monitor reprojection, verified installer maintenance, and single-instance window activation.
 
 <a id="modes"></a>
 ## Режимы / Modes
@@ -33,9 +93,9 @@ DesktopOrganizer groups real Explorer icons on Windows 10/11 x64. By default it 
 
 ### Установка и первый запуск
 
-1. Выберите комплект одной версии на [странице выпусков](https://github.com/saintose1/DesktopOrganizer/releases). Установщик `DesktopOrganizer-<версия>-setup.exe` работает для текущего пользователя. Переносимый `DesktopOrganizer-<версия>-win-x64.zip` полностью распакуйте в отдельную папку. В обоих пакетах есть среда .NET. Не смешивайте файлы разных сборок.
+1. Выберите комплект одной версии на [странице выпусков](https://github.com/saintose1/DesktopOrganizer/releases/latest). Установщик `DesktopOrganizer-<версия>-setup.exe` работает для текущего пользователя (без прав администратора). Переносимый `DesktopOrganizer-<версия>-win-x64.zip` полностью распакуйте в отдельную папку. В обоих пакетах уже встроена среда .NET 10. Не смешивайте файлы разных сборок.
 2. Проверьте, что Windows показывает значки. В меню рабочего стола снимите **Вид → Упорядочить значки автоматически**. Запустите `DesktopOrganizer.App.exe`. Один рабочий стол обслуживает один экземпляр независимо от папки данных.
-3. Откройте **Группы**, создайте группу и перетащите в неё значки. Тяните за заголовок, края или углы. Alt временно отключает привязку к краям и соседним группам. Щёлкните заголовок правой кнопкой для настройки. В редакторе есть предпросмотр, выравнивание заголовка и **Сбросить**.
+3. Откройте **Группы**, создайте группу и перетащите в неё значки. Тяните за заголовок, края или углы. Alt временно отключает привязку к краям и соседним группам. Щёлкните заголовок правой кнопкой для настройки. В редакторе есть живой предпросмотр, выравнивание заголовка и **Сбросить**.
 4. На **Обзоре** есть карта групп. Ctrl+K переводит фокус в поиск. Для карточек работают Tab, Enter и пробел. Через **Группы → Добавить поиск** можно создать отдельную кнопку поиска программ на рабочем столе. Она ищет ярлыки рабочего стола и меню «Пуск». При совпадении имён выберите источник. Enter открывает результат, Esc закрывает поиск.
 5. В **Настройках** выберите русский или английский язык, тему, раскрытие при наведении и длительность анимаций. Для новых профилей используется **Neutral Graphite Dark**. Доступны **Neutral Light**, тема Windows и системная высокая контрастность. Учитывается отключение анимации в Windows. Значки приложения и трея различаются.
 
@@ -62,10 +122,10 @@ DesktopOrganizer groups real Explorer icons on Windows 10/11 x64. By default it 
 
 ### Install and start
 
-1. Choose one matching build from [Releases](https://github.com/saintose1/DesktopOrganizer/releases). Run the per-user `DesktopOrganizer-<version>-setup.exe` or extract the entire `DesktopOrganizer-<version>-win-x64.zip` to a separate folder. Both packages include .NET. Keep all binaries from the same build.
+1. Download the latest matching build from [Releases](https://github.com/saintose1/DesktopOrganizer/releases/latest). Run the per-user `DesktopOrganizer-<version>-setup.exe` (no admin rights required) or extract the entire `DesktopOrganizer-<version>-win-x64.zip` to a separate folder. Both packages bundle the .NET 10 runtime. Keep all binaries from the same build.
 2. On the Windows desktop, enable **View → Show desktop icons** and turn off **Auto arrange icons**. Start `DesktopOrganizer.App.exe`. Only one instance can manage a desktop, even with separate data directories.
 3. In **Groups**, create a group and drag desktop icons into it. Drag the title bar to move, or the edges and corners to resize. Hold Alt to bypass snapping to edges and nearby groups. Right-click the title bar to configure it. The editor includes live preview, title alignment and **Reset**.
-4. **Overview** has a group map. Ctrl+K focuses search. Use Tab and Enter or Space to open a card. **Groups → Add search** creates a desktop shortcut search button for Desktop and Start menu entries. Choose the source for duplicate names. Enter opens the result and Esc closes search.
+4. **Overview** has a Desktop Map. Ctrl+K focuses search. Use Tab and Enter or Space to open a card. **Groups → Add search** creates a desktop shortcut search button for Desktop and Start menu entries. Choose the source for duplicate names. Enter opens the result and Esc closes search.
 5. In **Settings**, choose Russian or English, theme, hover expansion and animation duration. New profiles use **Neutral Graphite Dark**. You can select **Neutral Light** or follow Windows. The app respects high contrast and disabled animations. The application and tray have distinct icons.
 
 ### Rules and shared shortcuts
