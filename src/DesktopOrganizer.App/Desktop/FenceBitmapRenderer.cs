@@ -24,9 +24,12 @@ public sealed class FenceBitmapRenderer
         color.B = (byte)Math.Min(255, color.B + brighten);
         var brush = new SolidColorBrush(color); brush.Freeze(); return brush;
     }
+    internal static int HeaderHeight(Fence fence, FenceSurfaceLayout layout, double scale) =>
+        Math.Max(1, Math.Min(layout.Height, (int)Math.Ceiling(fence.Y + FenceInteractionGeometry.HeaderHeight * scale - layout.Y)));
+
     public byte[] Render(Fence fence, FenceSurfaceLayout layout, double scale, FenceHit hover = FenceHit.None)
     {
-        var height = Math.Max(1, Math.Min(layout.Height, (int)Math.Ceiling(fence.Y + FenceInteractionGeometry.HeaderHeight * scale - layout.Y)));
+        var height = HeaderHeight(fence, layout, scale);
         if ((long)layout.Width * height > 4_194_304) throw new InvalidOperationException("Fence header exceeds bitmap safety limit.");
         var appearance = fence.Appearance;
         var key = (fence.Name, appearance, layout.Width, height, fence.Width, fence.X - layout.X, fence.Y - layout.Y, scale, fence.IsCollapsed, hover);

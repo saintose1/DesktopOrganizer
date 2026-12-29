@@ -52,7 +52,14 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     }
     private Fence ManualFence(Fence fence) => _indices.TryGetValue(fence.Id, out var index) && fence.IsCollapsed != _fences[index].IsCollapsed
         ? fence.ToggleCollapsed() : fence;
-    private Fence[] DisplayFences() => _fences.Select(DisplayFence).ToArray();
+    private readonly HashSet<Guid> _failedSurfaces = [];
+    private Fence[] DisplayFences() => _fences.Select(f =>
+    {
+        var visible = DisplayFence(f);
+        if (!_failedSurfaces.Contains(f.Id) || visible.Icons.IsEmpty) return visible;
+        return FenceIconLayout.Arrange(visible.IsCollapsed ? visible.ToggleCollapsed() : visible,
+            _icons?.Metrics ?? IconGridMetrics.Default, _host.GetScale(visible), allowScroll: false);
+    }).ToArray();
     private readonly DesktopIconCoordinator? _icons;
     internal DesktopIconCoordinator IconCoordinator => _icons ?? throw new InvalidOperationException("No icon service.");
     private readonly Dictionary<Guid, (Fence Fence, FenceSurfaceLayout Layout, double Scale, FenceHit Hover, ScrollThumbMetrics? Thumb)> _rendered = [];
@@ -164,6 +171,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_gestureOriginal is not null) return; // Editor preview never drives native rendering back.
         _fences = fences.ToArray();
+        _failedSurfaces.RemoveWhere(id => !_fences.Any(f => f.Id == id));
         _layout.Clear();
         _host.SetStackOrder(_fences);
         _host.ConfigureLayout(_fences.Length);
@@ -191,6 +199,8 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             if (reposition || !_indices.TryGetValue(f.Id, out var index)) return f;
             // Drop, rename, auto-sort and collapse must not commit an emergency monitor projection.
             var preferred = _fences[index];
+            if (_failedSurfaces.Contains(f.Id))
+                return preferred.WithIcons(f.Icons);
             var projected = DisplayFence(preferred);
             if (projected.X != preferred.X || projected.Y != preferred.Y)
                 f = f.WithBounds(preferred.X, preferred.Y, f.Width, f.Height);
@@ -202,7 +212,11 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private void OnTick(object? sender, EventArgs args)
     {
         _host.CheckExplorerGesture();
-        if (!_host.HasActiveInteraction && !_host.HasExplorerGesture && !_host.IsExplorerDragging) Reconcile();
+        if (!_host.HasActiveInteraction && !_host.HasExplorerGesture && !_host.IsExplorerDragging)
+        {
+            if (_phase == PresentationPhase.Idle) _host.TrimIdleBitmaps();
+            Reconcile();
+        }
     }
     private void OnPreferencesChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -605,7 +619,8 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             previous.Fence.Appearance != fence.Appearance ||
             previous.Fence.Width != fence.Width || previous.Fence.X - previous.Layout.X != fence.X - layout.Value.X ||
             previous.Fence.Y - previous.Layout.Y != fence.Y - layout.Value.Y ||
-            previous.Layout.Width != layout.Value.Width || previous.Scale != scale || previous.Hover != hover;
+            previous.Layout.Width != layout.Value.Width || previous.Scale != scale || previous.Hover != hover ||
+            FenceBitmapRenderer.HeaderHeight(previous.Fence, previous.Layout, previous.Scale) != FenceBitmapRenderer.HeaderHeight(fence, layout.Value, scale);
         _host.Update(fence, layout.Value, scale, repaint ? _renderer.Render(fence, layout.Value, scale, hover) : null, thumb);
         _rendered[fence.Id] = state;
     }
@@ -628,6 +643,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             if (area.Width <= 0 || area.Height <= 0) return;
             var visible = new HashSet<Guid>(_fences.Length);
             string? renderError = null;
+            var availabilityChanged = false;
             foreach (var fence in _fences)
             {
                 try
@@ -638,9 +654,11 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
                     visible.Add(fence.Id);
                     if (!_host.Contains(fence.Id)) _rendered.Remove(fence.Id);
                     RenderFence(displayed, area, scale);
+                    availabilityChanged |= _failedSurfaces.Remove(fence.Id);
                 }
                 catch (Exception error)
                 {
+                    availabilityChanged |= _failedSurfaces.Add(fence.Id);
                     renderError = error.Message;
                     if (_lastError != renderError) _logger.LogWarning(error, "Single Fence render deferred");
                     _rendered.Remove(fence.Id); _renderer.Remove(fence.Id);
@@ -652,6 +670,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             {
                 _host.Remove(removed); _rendered.Remove(removed); _renderer.Remove(removed);
             }
+            if (availabilityChanged) _icons?.SetFences(DisplayFences());
             _lastError = renderError;
             _surfacesDirty = renderError is not null;
             _host.FlushDamage();

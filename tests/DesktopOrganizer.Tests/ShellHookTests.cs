@@ -25,7 +25,7 @@ public sealed class ShellHookTests
     [Fact]
     public void LayeredBitmapGrowsOnlyExceededAxisWithoutDoublingUnchangedWidth()
     {
-        using var bitmap = new LayeredBitmap();
+        using var bitmap = new LayeredBitmap(new DibBudget());
         Assert.True(bitmap.Ensure(400, 36, 0));
         Assert.Equal(1, bitmap.Allocations);
 

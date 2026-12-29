@@ -34,7 +34,8 @@ internal sealed class DesktopFenceInput(Win32DesktopHost host, nint window)
             case 0x21: result = 3; return true; // MA_NOACTIVATE
             case 0x20: SetCursor(); result = 1; return true;
             case 0x200: // WM_MOUSEMOVE
-                Poll();
+                // During resize the existing capture tick samples the latest pointer once. Finish samples again on UP.
+                if (_original is null || _gesture == FenceHit.Header) Poll();
                 var track = new NativeMethods.MouseTracking { Size = (uint)Marshal.SizeOf<NativeMethods.MouseTracking>(), Flags = 2, Window = window };
                 NativeMethods.TrackMouseEvent(ref track);
                 return true;

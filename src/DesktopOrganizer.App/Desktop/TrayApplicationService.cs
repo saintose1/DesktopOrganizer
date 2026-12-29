@@ -1,6 +1,5 @@
 using DesktopOrganizer.Core.Localization;
 using System.ComponentModel;
-using System.Runtime;
 using System.Windows;
 using System.Windows.Threading;
 using DesktopOrganizer.App.ViewModels;
@@ -133,10 +132,6 @@ public sealed class TrayApplicationService : IDisposable
         _window = null; _releasing = false;
         _viewModel.SetViewOpen(false);
         if (Application.Current is { } app && ReferenceEquals(app.MainWindow, sender)) app.MainWindow = null;
-        // One compacting collection + working-set trim when the window is released, so the tray process gives memory back.
-        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
-        DesktopShell.TrimWorkingSet();
         _logger.LogInformation("Settings window released to tray; managed heap {Megabytes:N0} MB", GC.GetTotalMemory(false) / 1048576.0);
     }
     private void OnOpen() => _lifetime.Open();

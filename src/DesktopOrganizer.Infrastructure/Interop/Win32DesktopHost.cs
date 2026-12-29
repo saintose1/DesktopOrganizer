@@ -18,6 +18,19 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
     private static readonly NativeMethods.WindowProc Procedure = WindowProcedure;
     private static readonly HashSet<string> RegisteredClasses = [];
     private nint _menuOwner;
+    private readonly DibBudget _dibBudget = new();
+    internal long BitmapCapacityBytes => _dibBudget.Bytes;
+
+    internal void TrimIdleBitmaps()
+    {
+        try
+        {
+            foreach (var surface in _windows.Values)
+                if (surface.Trim(_dibBudget.UnderPressure)) break;
+        }
+        catch (Win32Exception error) { _logger.LogDebug(error, "Bitmap trim deferred"); }
+    }
+
     private readonly Dictionary<Guid, NativeFenceSurface> _windows = [];
     private readonly ILogger<Win32DesktopHost> _logger = logger;
     private static readonly Dictionary<nint, (Win32DesktopHost Host, DesktopFenceInput Input)> Inputs = [];
@@ -334,7 +347,7 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             try
             {
                 frame = Create(ClassName, $"DesktopOrganizer Fence: {fence.Name}", SurfaceParent, false);
-                surface = new NativeFenceSurface(frame, background);
+                surface = new NativeFenceSurface(frame, background, _dibBudget);
             }
             catch { if (frame != 0) NativeMethods.DestroyWindow(frame); NativeMethods.DestroyWindow(background); throw; }
             _windows.Add(fence.Id, surface);
@@ -490,6 +503,11 @@ public sealed class Win32DesktopHost(DesktopDiscovery discovery, ILogger<Win32De
             if (moving) fence = preview!.Value.Fence;
             routingChanged |= _hookFenceIds[i] != fence.Id;
             _hookFenceIds[i] = fence.Id;
+            if (!_windows.ContainsKey(fence.Id))
+            {
+                descriptors[i] = default; // No reachable header. Leave these items unfiltered in Explorer.
+                continue;
+            }
             var scale = moving ? preview!.Value.Scale : GetScale(fence);
             var animating = animatedHeight is { } anim && anim.Id == fence.Id;
             var visibleHeight = animating ? animatedHeight!.Value.Height : FenceInteractionGeometry.VisibleHeight(fence, scale);

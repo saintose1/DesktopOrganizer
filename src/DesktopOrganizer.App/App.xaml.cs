@@ -128,14 +128,6 @@ public partial class App : Application
             desktop.CreateFenceRequested += () => Dispatcher.BeginInvoke(new Action(() => { if (tray.CanOpen) vm.CreateFenceFromDesktop(); }));
             desktop.DeleteFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => { if (tray.CanOpen) vm.DeleteFenceById(id); }));
             desktop.Start();
-            if (startInTray)
-            {
-                _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
-                {
-                    GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
-                    DesktopShell.TrimWorkingSet();
-                }));
-            }
             _logger.LogInformation("DesktopOrganizer started");
         }
         catch (Exception exception)
