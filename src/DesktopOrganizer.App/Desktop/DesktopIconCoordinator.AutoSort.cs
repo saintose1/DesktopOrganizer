@@ -17,6 +17,20 @@ public sealed partial class DesktopIconCoordinator
     }
     private readonly AutoSortBaseline _baseline = new();
 
+    internal readonly record struct AutoSortCounts(int Seen, int Matched, int Assigned)
+    {
+        public int Skipped => Seen - Assigned;
+        internal static AutoSortCounts Compare(IEnumerable<DesktopIcon> newcomers, IReadOnlySet<string> before,
+            IReadOnlyList<Fence> proposed, IReadOnlyList<Fence>? committed)
+        {
+            var seen = newcomers.Select(i => i.StableId).Where(id => !before.Contains(id))
+                .ToHashSet(FenceIconLayout.IdentityComparer);
+            int Added(IReadOnlyList<Fence> groups) => groups.SelectMany(f => f.Icons).Select(i => i.StableId)
+                .Intersect(seen, FenceIconLayout.IdentityComparer).Count();
+            return new(seen.Count, Added(proposed), committed is null ? 0 : Added(committed));
+        }
+    }
+
     private async Task AutoSortNewItemsAsync(DesktopIconSnapshot snapshot)
     {
         if (Busy()) return;
@@ -36,11 +50,20 @@ public sealed partial class DesktopIconCoordinator
         var scales = source.ToDictionary(f => f.Id, _host.GetScale);
         var monitors = _monitors.ToArray();
         IReadOnlyList<Fence> changed = FenceAutoSort.AssignNew(source, newcomers, snapshot.Metrics, f => scales[f.Id], allowScroll);
+        var proposed = changed;
+        void Report(bool completed)
+        {
+            var counts = AutoSortCounts.Compare(newcomers, assigned, proposed, completed ? changed : null);
+            _logger.LogInformation("Auto-sort seen={Seen} matched={Matched} assigned={Assigned} skipped={Skipped} completed={Completed}",
+                counts.Seen, counts.Matched, counts.Assigned, counts.Skipped, completed);
+        }
         if (SameState(source, changed))
         {
             _baseline.Accept(newcomers.Select(i => i.StableId));
+            Report(true);
             return;
         }
+        var committed = false;
         _state = CoordinatorState.ApplyingLayout;
         try
         {
@@ -52,14 +75,18 @@ public sealed partial class DesktopIconCoordinator
             }, verified =>
             {
                 if (Busy() || _revision != revision || _explorerGesture.Sequence != sequence) return Task.FromResult(false);
-                return Task.FromResult(SameState(source, changed) || _commit(changed));
+                committed = SameState(source, changed) || _commit(changed);
+                return Task.FromResult(committed);
             }, _shutdown.Token, prepare: basis => PrepareRecovery(IconPlacement.ReturnPositions(changed), basis),
                 applied: MarkApplied, finalize: verified => CompleteRecovery(IconPlacement.ReturnPositions(changed), verified),
                 canRollback: () => CanRollback(sequence, revision));
             _baseline.Accept(changed.SelectMany(f => f.Icons).Select(i => i.StableId));
             ApplySnapshot(positioned);
-            _logger.LogInformation("Auto-sort placed {Count} new desktop items into groups", newcomers.Length);
         }
-        finally { if (_state == CoordinatorState.ApplyingLayout) _state = CoordinatorState.Observing; }
+        finally
+        {
+            if (_state == CoordinatorState.ApplyingLayout) _state = CoordinatorState.Observing;
+            Report(committed);
+        }
     }
 }

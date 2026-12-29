@@ -26,6 +26,9 @@ public sealed class PrivacyTests
                 logger.ForContext("SourceContext", marker).ForContext("Count", marker).ForContext("Path", profile)
                     .Error(new UnauthorizedAccessException(marker, cause), "Desktop icon snapshot {Group} {Error}", marker, marker);
             }
+            logger.Information("Auto-sort seen={Seen} matched={Matched} assigned={Assigned} skipped={Skipped} completed={Completed}",
+                10, 3, 2, 8, true);
+            logger.Information("Fence animation {PositionSample} {ExplicitSetWindowPosCount} {ExplicitSetWindowPosMilliseconds}", 1, 0, 0.0);
             logger.Error(new DllNotFoundException(profile), "Native Explorer ShellHook unavailable");
             File.WriteAllText(Path.Combine(profile, "fences.json"), "{" + marker);
             new JsonFenceStore(profile, factory.CreateLogger<JsonFenceStore>()).Load();
@@ -38,6 +41,8 @@ public sealed class PrivacyTests
         Assert.Contains("Inventory UnauthorizedAccessException HRESULT=0x", output);
         Assert.Contains("ShellHook DllNotFoundException", output);
         Assert.Contains("Groups.Validate", output);
+        Assert.Contains("AutoSort Seen=10 Matched=3 Assigned=2 Skipped=8 Completed=True", output);
+        Assert.Contains("PositionSample=1 ExplicitSetWindowPosCount=0 ExplicitSetWindowPosMilliseconds=0", output);
     }
 
     [Fact]

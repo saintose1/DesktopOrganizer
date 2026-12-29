@@ -90,7 +90,7 @@ public sealed class FenceTransitionAnimator(ICompositionFrameClock? clock = null
         var intervals = run.Intervals;
         var steady = intervals.Skip(1).Order().ToArray();
         var cadence = steady.Length == 0 ? 0 : steady[steady.Length / 2];
-        var missed = cadence == 0 ? 0 : steady.Sum(ms => Math.Max(0, (int)Math.Round(ms / cadence) - 1));
+        int? missed = cadence == 0 ? null : steady.Sum(ms => Math.Max(0, (int)Math.Round(ms / cadence) - 1));
         LastMetrics = new(intervals.Count, intervals.Count / elapsed,
             intervals.Count == 0 ? 0 : intervals.Average(), intervals.Count == 0 ? 0 : intervals.Max(),
             run.Coalesced, missed);
@@ -140,4 +140,4 @@ public sealed class FenceTransitionAnimator(ICompositionFrameClock? clock = null
 public readonly record struct FenceAnimationFrame(double Progress, double EasedProgress, double Height);
 
 public readonly record struct AnimationFrameMetrics(int Frames, double Fps, double AverageIntervalMs,
-    double MaximumIntervalMs, int CoalescedFrames, int EstimatedMissedCadenceFrames = 0);
+    double MaximumIntervalMs, int CoalescedFrames, int? EstimatedMissedCadenceFrames = null);

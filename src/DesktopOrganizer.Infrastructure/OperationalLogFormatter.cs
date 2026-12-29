@@ -17,6 +17,7 @@ public sealed class OperationalLogFormatter : ITextFormatter
 
     private static readonly HashSet<string> Metrics = new(StringComparer.Ordinal)
     {
+        "Seen", "Matched", "Assigned", "Skipped", "Completed", "ExplicitSetWindowPosCount", "ExplicitSetWindowPosMilliseconds", "PositionSample",
         "Count", "Requested", "Restored", "Verified", "Frames", "Mean", "Maximum", "Average", "Duration", "Fps",
         "IconMean", "IconMax", "Repaints", "Presents", "Rate", "Coalesced", "Missed", "GeometryUpdates", "UlwCount",
         "UlwTime", "RegionTime", "FrameRedraws", "Redraws", "PreparedAllocations", "FrameAllocations",
@@ -34,6 +35,7 @@ public sealed class OperationalLogFormatter : ITextFormatter
 
     private static string Stage(string template) => template switch
     {
+        _ when template.StartsWith("Auto-sort seen=", StringComparison.Ordinal) => "AutoSort",
         "DesktopOrganizer started" => "Startup",
         "DesktopOrganizer shutting down" => "Shutdown",
         "Loaded {Count} groups" => "Groups.Loaded",

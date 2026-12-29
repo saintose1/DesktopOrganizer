@@ -123,7 +123,11 @@ internal static class RenderingSmoke
                 throw new InvalidOperationException("Style-only updates moved real desktop icons.");
             Console.WriteLine("PASS: live appearance, three alignments, stable HWND; no real icon positions changed");
             Action<FenceInteractionEventArgs> notify = host.NotifyInteraction;
-            Action<Fence> toggle = host.NotifyCollapse;
+            void Toggle(Fence fence)
+            {
+                measurements.ExpectToggle(!fence.IsCollapsed);
+                host.NotifyCollapse(fence);
+            }
             Action<Guid> hover = host.NotifyVisualChanged;
             var coordinator = desktop.IconCoordinator;
             Func<IReadOnlyList<Fence>, bool> requestState = desktop.RequestStateChange;
@@ -144,7 +148,7 @@ internal static class RenderingSmoke
                 var normalHeight = before.Height; var started = Stopwatch.GetTimestamp();
                 var counters = native.PositionCounters;
                 int? shellCompletionHeight = null;
-                animationBatches = 0; toggle(before);
+                animationBatches = 0; Toggle(before);
                 var heights = new List<int>();
                 var sampledPositions = new HashSet<double>();
                 var firstItem = desired.Icons[0];
@@ -202,7 +206,7 @@ internal static class RenderingSmoke
             settings.ExpandAnimationSeconds = 0; settings.CollapseAnimationSeconds = 0;
             foreach (var collapsed in new[] { true, false })
             {
-                toggle(vm.Fences[0]);
+                Toggle(vm.Fences[0]);
                 for (var wait = 0; desktop.IsPresentingTransition && wait < 500; wait++) await Task.Delay(1);
                 if (desktop.IsPresentingTransition || vm.Fences[0].IsCollapsed != collapsed) throw new InvalidOperationException("Zero-duration transition did not commit.");
             }
@@ -223,7 +227,7 @@ internal static class RenderingSmoke
             for (var i = 0; i < 6; i++)
             {
                 var original = vm.Fences[0]; var next = original.ToggleCollapsed(); var start = Stopwatch.GetTimestamp();
-                toggle(original);
+                Toggle(original);
                 await WaitPositions(next);
                 (next.IsCollapsed ? collapse : expand).Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                 for (var wait = 0; desktop.IsPresentingTransition && wait < 300; wait++) await Task.Delay(1);
@@ -234,7 +238,7 @@ internal static class RenderingSmoke
             verifyOverlap = true;
             for (var i = 0; i < 6; i++)
             {
-                var next = vm.Fences[0].ToggleCollapsed(); toggle(vm.Fences[0]); await WaitPositions(next);
+                var next = vm.Fences[0].ToggleCollapsed(); Toggle(vm.Fences[0]); await WaitPositions(next);
                 for (var wait = 0; desktop.IsPresentingTransition && wait < 300; wait++) await Task.Delay(1);
                 if (desktop.IsPresentingTransition || vm.Fences[0].IsCollapsed != next.IsCollapsed) throw new InvalidOperationException("Concurrent hover/timer interrupted durable toggle commit.");
             }
@@ -270,7 +274,8 @@ internal static class RenderingSmoke
                 Console.WriteLine($"Real API {(groupIndex == 0 ? "ten icons" : "empty")} {(resizing ? "resize" : "drag")}: 60 updates in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1}ms");
             }
             Capture("final");
-            toggle(vm.Fences[0]); await WaitPositions(vm.Fences[0].ToggleCollapsed());
+            var closing = vm.Fences[0];
+            Toggle(closing); await WaitPositions(closing.ToggleCollapsed());
             for (var wait = 0; desktop.IsPresentingTransition && wait < 300; wait++) await Task.Delay(1);
             if (!store.Load().Fences[0].IsCollapsed) throw new InvalidOperationException("Collapsed state not saved.");
             desktop.Dispose(); native.Dispose(); window.Close();
@@ -288,15 +293,24 @@ internal static class RenderingSmoke
                 await WaitPositions(restarted.Fences[0]); Capture("restart-collapsed");
                 if (!restarted.Fences[0].IsCollapsed || restarted.Fences[0].Icons.Length != 10) throw new InvalidOperationException("Restart lost collapsed assignments.");
                 if (restarted.Fences[0].Appearance != styledAppearance) throw new InvalidOperationException("Restart lost appearance settings.");
-                Action<Fence> again = restartedHost.NotifyCollapse;
-                again(restarted.Fences[0]); await WaitPositions(restarted.Fences[0].ToggleCollapsed());
+                measurements.ExpectToggle(!restarted.Fences[0].IsCollapsed);
+                var opening = restarted.Fences[0];
+                restartedHost.NotifyCollapse(opening); await WaitPositions(opening.ToggleCollapsed());
                 for (var wait = 0; restartedDesktop.IsPresentingTransition && wait < 300; wait++) await Task.Delay(1);
                 if (restarted.Fences[0].IsCollapsed) throw new InvalidOperationException("Expand after restart did not commit.");
                 Capture("restart-expanded"); Console.WriteLine("PASS: persisted collapsed Fence restored, all ten real icons parked, then expanded to saved layout");
             }
             if (DesktopDiagnostics.IconVisibility(handles) != originalPresentation || DesktopDiagnostics.IconRegion(handles) != originalRegion) throw new InvalidOperationException("Restart did not restore Explorer properties.");
             File.WriteAllText(Path.Combine(directory, "animation.json"), JsonSerializer.Serialize(animationReports, new JsonSerializerOptions { WriteIndented = true }));
-            File.WriteAllText(Path.Combine(directory, "latency.json"), JsonSerializer.Serialize(new { collapse, expand, visualCollapse = measurements.Collapse, visualExpand = measurements.Expand, performance = measurements.Performance }));
+            File.WriteAllText(Path.Combine(directory, "latency.json"), JsonSerializer.Serialize(new
+            {
+                collapse, expand, visualCollapse = measurements.Collapse, visualExpand = measurements.Expand,
+                performance = measurements.Performance, visualState = measurements.State.ToString(),
+                visualMethod = "Debug event 2402, request through present, excludes verification and persistence",
+                measurements.ExpectedCollapse, measurements.ExpectedExpand
+            }));
+            if (measurements.State == NativeMethods.SampleState.Lost)
+                throw new InvalidOperationException("Incomplete visual latency data.");
             Console.WriteLine("Artifacts: " + directory);
         }
         catch (Exception error)
@@ -347,20 +361,37 @@ internal static class RenderingSmoke
         public List<double> Collapse { get; } = [];
         public List<double> Expand { get; } = [];
         public List<string> Performance { get; } = [];
+        public int ExpectedCollapse { get; private set; }
+        public int ExpectedExpand { get; private set; }
+        public void ExpectToggle(bool collapse)
+        {
+            if (collapse) ExpectedCollapse++;
+            else ExpectedExpand++;
+        }
+        public NativeMethods.SampleState State =>
+#if DEBUG
+            Collapse.Count == ExpectedCollapse && Expand.Count == ExpectedExpand
+                ? NativeMethods.SampleState.Measured : NativeMethods.SampleState.Lost;
+#else
+            NativeMethods.SampleState.NotMeasured;
+#endif
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel level) => true;
         public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? error, Func<TState, Exception?, string> formatter)
         {
-            var message = formatter(state, error);
-            if (state is IEnumerable<KeyValuePair<string, object?>> properties && properties.FirstOrDefault(p => p.Key == "Latency").Value is double latency)
+            if (error is not null) { Console.Error.WriteLine(DesktopOrganizer.Infrastructure.OperationalLogFormatter.Failure(error)); return; }
+            if (eventId.Id is not (InteractionPerformance.VisualLatency or InteractionPerformance.Gesture or
+                InteractionPerformance.Animation or InteractionPerformance.Coupled)) return;
+            if (eventId.Id == InteractionPerformance.VisualLatency && state is IEnumerable<KeyValuePair<string, object?>> properties &&
+                properties.FirstOrDefault(p => p.Key == "Latency").Value is double latency && double.IsFinite(latency) && latency >= 0)
             {
                 if (properties.FirstOrDefault(p => p.Key == "Collapsed").Value is not bool collapsed)
                     throw new InvalidOperationException("Missing transition direction.");
                 (collapsed ? Collapse : Expand).Add(latency);
             }
-            if (message.Contains("performance", StringComparison.OrdinalIgnoreCase)) Performance.Add(message);
-            if (error is not null || message.Contains("latency", StringComparison.Ordinal) || message.Contains("performance", StringComparison.OrdinalIgnoreCase) || message.StartsWith("Fence animation", StringComparison.Ordinal))
-                Console.WriteLine(error is null ? message : DesktopOrganizer.Infrastructure.OperationalLogFormatter.Failure(error));
+            var message = formatter(state, null);
+            if (eventId.Id is InteractionPerformance.Gesture or InteractionPerformance.Coupled) Performance.Add(message);
+            Console.WriteLine(message);
         }
     }
 }

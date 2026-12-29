@@ -10,6 +10,24 @@ public sealed class FenceAutoSortTests
     private static DesktopIcon Icon(string path) => new(0, path, Path.GetFileNameWithoutExtension(path), new(0, 0), new(0, 0), new(0, 0, 100, 100));
 
     [Fact]
+    public void AutoSortCountsOnlyNewCommittedIdentitiesEvenAfterRemovalOrFailedSave()
+    {
+        var items = Enumerable.Range(0, 10).Select(i => Icon(i < 3 ? $"{i}.png" : $"{i}.txt")).ToArray();
+        var group = new Fence(Guid.NewGuid(), "Pics", 0, 0, 400, 300, autoSort: ["*.png"],
+            icons: [new("Old.png", "Old", 0, 0)]);
+        var existing = new HashSet<string>(FenceIconLayout.IdentityComparer) { "Old.png" };
+        var proposed = FenceAutoSort.AssignNew([group], items, IconGridMetrics.Default, _ => 1);
+        var final = FenceAutoSort.AssignNew([group], items[1..], IconGridMetrics.Default, _ => 1);
+        var counts = App.Desktop.DesktopIconCoordinator.AutoSortCounts.Compare(
+            [.. items, Icon("1.PNG"), Icon("old.PNG")], existing, proposed, final);
+        Assert.Equal((10, 3, 2, 8), (counts.Seen, counts.Matched, counts.Assigned, counts.Skipped));
+        var rejected = App.Desktop.DesktopIconCoordinator.AutoSortCounts.Compare(items, existing, proposed, null);
+        Assert.Equal((3, 0, 10), (rejected.Matched, rejected.Assigned, rejected.Skipped));
+        var skipped = App.Desktop.DesktopIconCoordinator.AutoSortCounts.Compare(items[3..], existing, [group], [group]);
+        Assert.Equal((7, 0, 0, 7), (skipped.Seen, skipped.Matched, skipped.Assigned, skipped.Skipped));
+    }
+
+    [Fact]
     public void FailedCommitStaysPendingAndManualEjectIsNotANewcomer()
     {
         var baseline = new App.Desktop.DesktopIconCoordinator.AutoSortBaseline();

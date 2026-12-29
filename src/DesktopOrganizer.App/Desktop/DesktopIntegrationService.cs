@@ -21,7 +21,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private readonly DispatcherTimer _hoverTimer;
     private readonly SettingsViewModel? _settings;
     private readonly FenceTransitionAnimator _animator = new();
-    internal AnimationFrameMetrics LastMetrics => _animator.LastMetrics;
+    internal AnimationFrameMetrics LastMetrics { get; private set; }
     internal long HeaderRasterizations => _renderer.HeaderRasterizations;
     private (Guid Id, double Height)? _animatedHeight;
     private readonly Dictionary<Guid, FenceHoverState> _hoverStates = [];
@@ -450,7 +450,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             }, async () =>
             {
 #if DEBUG
-                _logger.LogInformation("Collapsed={Collapsed} visual latency: {Latency:F3}ms; icons={Count}; native positioning + damaged-region paint; persistence excluded",
+                _logger.LogInformation(InteractionPerformance.VisualLatency, "Collapsed={Collapsed} visual latency: {Latency:F3}ms; icons={Count}; native positioning + damaged-region paint; persistence excluded",
                     next.IsCollapsed, Stopwatch.GetElapsedTime(started, visualCompletedAt).TotalMilliseconds, next.Icons.Length);
 #endif
                 if (_icons is not null) await _icons.VerifyTransitionAsync(next);
@@ -465,7 +465,9 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     public event Action<DesktopPoint>? SearchRequested;
     private async Task PresentFenceTransitionAsync(Fence target)
     {
+        LastMetrics = default;
 #if DEBUG
+        var positionStart = NativeMethods.PositionCalls;
         var preparationStarted = Stopwatch.GetTimestamp();
         long firstGeometryAt = 0;
 #endif
@@ -537,8 +539,10 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
                     var state = At(frame.Height);
                     return iconAnimation.PresentProjectedAsync(frame, state, () => Present(state));
                 });
+                LastMetrics = _animator.LastMetrics;
 #if DEBUG
-                var metrics = _animator.LastMetrics;
+                var positions = NativeMethods.PositionCalls.Since(positionStart);
+                var metrics = LastMetrics;
                 _logger.LogInformation("Fence animation startup {Direction}: surface prep={Surface:F3}ms; icon prep={Icons:F3}ms; clock to first geometry={Clock:F3}ms; total to first geometry={Total:F3}ms; coupled={Coupled}",
                     target.IsCollapsed ? "collapse" : "expand",
                     Stopwatch.GetElapsedTime(preparationStarted, iconPreparationStarted).TotalMilliseconds,
@@ -546,15 +550,16 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
                     firstGeometryAt == 0 ? (double?)null : Stopwatch.GetElapsedTime(clockStarted, firstGeometryAt).TotalMilliseconds,
                     firstGeometryAt == 0 ? (double?)null : Stopwatch.GetElapsedTime(preparationStarted, firstGeometryAt).TotalMilliseconds,
                     iconAnimation is not null);
-                _logger.LogInformation("Fence animation {Direction}: clock=DWM presentation; duration={Duration:F2}s; frames={Frames}; fps={Fps:F1}; interval avg/max={Average:F2}/{Maximum:F2}ms; coalesced={Coalesced}; estimated missed cadence={Missed}; geometry updates={GeometryUpdates}; ULW={UlwCount}; ULW total={UlwTime:F3}ms; region total={RegionTime:F3}ms; Explorer redraws during frames={FrameRedraws}, whole transition={Redraws}; DIB allocations prepared/frame={PreparedAllocations}/{FrameAllocations}; WPF header rasterizations prepared/frame={PreparedRasterizations}/{FrameRasterizations}",
+                _logger.LogInformation(InteractionPerformance.Animation, "Fence animation {Direction}: clock=DWM presentation; duration={Duration:F2}s; frames={Frames}; fps={Fps:F1}; interval avg/max={Average:F2}/{Maximum:F2}ms; coalesced={Coalesced}; estimated missed cadence={Missed}; geometry updates={GeometryUpdates}; ULW={UlwCount}; ULW total={UlwTime:F3}ms; region total={RegionTime:F3}ms; Explorer redraws during frames={FrameRedraws}, whole transition={Redraws}; DIB allocations prepared/frame={PreparedAllocations}/{FrameAllocations}; WPF header rasterizations prepared/frame={PreparedRasterizations}/{FrameRasterizations}; explicit UI SetWindowPos state={PositionSample}, calls={ExplicitSetWindowPosCount}, time={ExplicitSetWindowPosMilliseconds:F3}ms",
                     target.IsCollapsed ? "collapse" : "expand", seconds, metrics.Frames, metrics.Fps, metrics.AverageIntervalMs, metrics.MaximumIntervalMs,
                     metrics.CoalescedFrames, metrics.EstimatedMissedCadenceFrames, _host.HeightGeometryUpdates - regions, _host.BitmapPresentCount - presents,
                     _host.LayeredUpdateMilliseconds - ulw, _host.HeightRegionMilliseconds - regionTime, _host.RepaintCount - frameRepaints,
                     _host.RepaintCount - repaints, frameAllocations - allocations, _host.BitmapAllocationCount - frameAllocations,
-                    frameRasterizations - rasterizations, _renderer.HeaderRasterizations - frameRasterizations);
+                    frameRasterizations - rasterizations, _renderer.HeaderRasterizations - frameRasterizations,
+                    (int)positions.State, positions.Count, positions.Milliseconds);
 #endif
 #if DEBUG
-                if (iconAnimation is not null) _logger.LogInformation("Coupled icon animation performance: icons={Count}; bulk updates={Batches}; targeted redraws={Redraws}; frame commit total={Milliseconds:F3}ms; Shell/presentation={Shell:F3}ms; targeted paint={Paint:F3}ms; Shell finish={Finish:F3}ms at progress={Progress:F3}; stagger=0; one shared DWM progress; Explorer region unchanged",
+                if (iconAnimation is not null) _logger.LogInformation(InteractionPerformance.Coupled, "Coupled icon animation performance: icons={Count}; bulk updates={Batches}; targeted redraws={Redraws}; frame commit total={Milliseconds:F3}ms; Shell/presentation={Shell:F3}ms; targeted paint={Paint:F3}ms; Shell finish={Finish:F3}ms at progress={Progress:F3}; stagger=0; one shared DWM progress; Explorer region unchanged",
                     target.Icons.Length, iconAnimation.BulkUpdates, iconAnimation.Redraws, iconAnimation.PositionMilliseconds,
                     iconAnimation.ShellMilliseconds, iconAnimation.RedrawMilliseconds, iconAnimation.ShellFinishMilliseconds, iconAnimation.IconCommitProgress);
 #endif

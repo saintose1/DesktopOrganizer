@@ -182,7 +182,10 @@ public sealed class ShellHookTests
                 Assert.NotEqual(0, list);
                 var positions = NativeMethods.PositionCalls;
                 Assert.True(NativeMethods.SetWindowPos(list, 0, 0, 0, 0, 0, 0x17));
-                Assert.Equal(positions.Count + 1, NativeMethods.PositionCalls.Count);
+                var sample = NativeMethods.PositionCalls.Since(positions);
+            Assert.Equal(NativeMethods.SampleState.Measured, sample.State);
+            Assert.Equal(1L, sample.Count);
+            Assert.True(sample.Milliseconds >= 0);
 
                 InsertItem(list, 0, "Normal", 20, 20);
                 InsertItem(list, 1, "Hidden", 120, 20);

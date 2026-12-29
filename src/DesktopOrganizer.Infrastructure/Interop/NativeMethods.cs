@@ -141,8 +141,21 @@ internal static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern nint DefWindowProc(nint window, uint message, nint wParam, nint lParam);
     [ThreadStatic] private static long _positionCount;
     [ThreadStatic] private static long _positionTicks;
-    internal static (long Count, double Milliseconds) PositionCalls =>
-        (_positionCount, _positionTicks * 1000d / System.Diagnostics.Stopwatch.Frequency);
+    internal enum SampleState { NotMeasured, Measured, Lost }
+    internal readonly record struct PositionDelta(SampleState State, long? Count, double? Milliseconds);
+    internal readonly record struct PositionSnapshot(int ThreadId, long Count, long Ticks)
+    {
+        internal PositionDelta Since(PositionSnapshot start)
+        {
+            if (start.ThreadId == 0) return default;
+            if (start.ThreadId != ThreadId || Count < start.Count || Ticks < start.Ticks)
+                return new(SampleState.Lost, null, null);
+            return new(SampleState.Measured, Count - start.Count,
+                (Ticks - start.Ticks) * 1000d / System.Diagnostics.Stopwatch.Frequency);
+        }
+    }
+
+    internal static PositionSnapshot PositionCalls => new(Environment.CurrentManagedThreadId, _positionCount, _positionTicks);
 
     internal static bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags)
     {

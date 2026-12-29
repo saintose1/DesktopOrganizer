@@ -52,21 +52,32 @@ internal static class AnimationCadenceSmoke
             var calls = NativeMethods.PositionCalls;
             var started = Stopwatch.GetTimestamp(); toggle(initial);
             while (desktop.IsPresentingTransition && Stopwatch.GetElapsedTime(started).TotalSeconds < 5) await Task.Delay(1);
-            if (desktop.IsPresentingTransition || vm.Fences[0].IsCollapsed != collapsed) throw new InvalidOperationException("Animation did not commit.");
+            var positions = NativeMethods.PositionCalls.Since(calls);
+            var committed = !desktop.IsPresentingTransition && vm.Fences[0].IsCollapsed == collapsed;
+            var cadence = !committed ? NativeMethods.SampleState.Lost : desktop.LastMetrics.Frames != 0
+                ? NativeMethods.SampleState.Measured : NativeMethods.SampleState.NotMeasured;
             var count = host.BitmapPresentCount - present;
-            var row = new { seconds, collapsed, desktop.LastMetrics, GeometryUpdates = host.HeightGeometryUpdates - geometryUpdates,
-                GeometryFps = (host.HeightGeometryUpdates - geometryUpdates) * desktop.LastMetrics.Fps / desktop.LastMetrics.Frames, UlwCount = count,
+            var row = new { seconds, collapsed, committed, CadenceState = cadence.ToString(),
+                LastMetrics = cadence == NativeMethods.SampleState.Measured ? desktop.LastMetrics : (AnimationFrameMetrics?)null,
+                GeometryUpdates = host.HeightGeometryUpdates - geometryUpdates,
+                GeometryFps = cadence == NativeMethods.SampleState.Measured
+                    ? (host.HeightGeometryUpdates - geometryUpdates) * desktop.LastMetrics.Fps / desktop.LastMetrics.Frames : (double?)null,
+                UlwCount = count,
                 UlwMilliseconds = host.LayeredUpdateMilliseconds - ulw, ExplorerRedraws = host.RepaintCount - repaint,
                 RegionUpdateMilliseconds = host.HeightRegionMilliseconds - regionTime,
                 BitmapAllocations = host.BitmapAllocationCount - allocations, HeaderRasterizations = desktop.HeaderRasterizations - rasterizations,
-                ExplicitSetWindowPosCount = NativeMethods.PositionCalls.Count - calls.Count,
-                ExplicitSetWindowPosMilliseconds = NativeMethods.PositionCalls.Milliseconds - calls.Milliseconds };
-            if (row.ExplicitSetWindowPosCount != 0 || row.ExplorerRedraws != 0 || row.BitmapAllocations != 0 || row.HeaderRasterizations > 1 || count > desktop.LastMetrics.Frames * 2 ||
+                PositionMethod = "UI thread, explicit SetWindowPos, request through commit",
+                PositionState = positions.State.ToString(),
+                ExplicitSetWindowPosCount = positions.Count, ExplicitSetWindowPosMilliseconds = positions.Milliseconds };
+            results.Add(row);
+            Console.WriteLine(JsonSerializer.Serialize(row));
+            File.WriteAllText(Path.Combine(directory, "cadence.json"), JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
+            if (cadence != NativeMethods.SampleState.Measured)
+                throw new InvalidOperationException("No completed animated transition. Check motion settings and commit.");
+            if (positions.State != NativeMethods.SampleState.Measured || row.ExplicitSetWindowPosCount != 0 || row.ExplorerRedraws != 0 || row.BitmapAllocations != 0 || row.HeaderRasterizations > 1 || count > desktop.LastMetrics.Frames * 2 ||
                 DesktopDiagnostics.Inspect(host.Handles!).Single(s => s.Caption.EndsWith("Cadence probe", StringComparison.Ordinal)).Hwnd != stableHwnd)
                 throw new InvalidOperationException("Animation violated cached HWND/bitmap/render budgets.");
-            results.Add(row); Console.WriteLine(JsonSerializer.Serialize(row));
         }
-        File.WriteAllText(Path.Combine(directory, "cadence.json"), JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine("PASS: three durations, stable HWND, no per-frame Explorer repaint or DIB allocation. API verification; physical gestures not tested.");
         Console.WriteLine("Artifacts: " + directory);
     }
