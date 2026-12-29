@@ -1,231 +1,145 @@
 # DesktopOrganizer
 
-`Ctrl+K` открывает поиск на обзоре. Карточки групп доступны по Tab и открываются клавишей Enter или пробелом. При поиске программ выберите источник, если у нескольких ярлыков совпадают имена. Скрытые и системные ярлыки исключены.
-
-При первом запуске используется тёмный графит. В настройках можно выбрать светлую тему или следовать за Windows. Высокая контрастность и отключение анимации учитывают системные настройки.
-
-Для масок с пробелами и запятыми используйте кавычки (`"Мои фото*.jpg"; "Отчёт, 1*"`). Знак `?` соответствует одному символу Unicode без нормализации пути. Побеждает первая подходящая обычная группа. Временные файлы и системные виртуальные объекты не сортируются. При внешнем переносе из Проводника нужны события начала и конца OLE, отпускание на рабочем столе и совпадение всех новых объектов. Если источник, например браузер, не даёт подтверждения, действуют обычные правила. Для ручного назначения перетащите готовый значок с рабочего стола.
-
-Для групп и парковки лимит JSON составляет 64 МиБ, для настроек 64 КиБ. Поддерживаются до 4096 групп и 100000 привязок, глубина 16. Координаты и края ограничены ±16777216 пикселями. Рядом с группами и настройками сохраняется предыдущая версия `.previous`. При превышении лимита сохраните исходный файл и проверьте его перед повторным открытием.
-
 [![Build](https://github.com/saintose1/DesktopOrganizer/actions/workflows/build.yml/badge.svg)](https://github.com/saintose1/DesktopOrganizer/actions/workflows/build.yml)
-· MIT License · [Русская версия ниже](#возможности)
+[MIT](LICENSE) · [Режимы / Modes](#modes) · [Русский](#ru) · [English](#en) · [Восстановление / Recovery](docs/RECOVERY.md) · [Сборка / Build](#build)
 
-**English.** An open-source desktop organizer for Windows 10/11 in the spirit of Fences: group your real
-desktop icons into translucent panels that collapse, expand on hover, snap to screen edges and to each
-other, and automatically collect new files by name rules (`*.png; *.lnk; Steam*`). Icons stay real
-Explorer items — clicks, double-clicks, drag and drop work natively; the optional native ShellHook runs inside Explorer, without a desktop overlay.
+![DesktopOrganizer](src/DesktopOrganizer.App/Assets/Branding/tray-preview.png)
 
-Use **Undo Quick-Hide** in the tray to recover visibility. If Explorer restarts, the tray retries registration and the settings window opens after repeated failures.
+DesktopOrganizer собирает настоящие значки Проводника в группы на рабочем столе Windows 10/11 x64. По умолчанию приложение пытается загрузить **нативную DLL внутрь `explorer.exe`**. Чтобы посмотреть только интерфейс, используйте `--NoDesktop=true` с отдельной папкой данных.
 
-Wheel scrolling uses the topmost group. Above 64 groups or 2048 desktop items the layout expands to fit instead of applying partial clipping.
+DesktopOrganizer groups real Explorer icons on Windows 10/11 x64. By default it attempts to load **a native DLL inside `explorer.exe`**. To preview the interface alone, use `--NoDesktop=true` with a separate data folder.
 
-**Fix shared shortcuts** affects other accounts. Each confirmed file has its own recovery record and backup under `shared-shortcut-backups`. Reopen the same action to finish an interrupted move. Conflicting files are left untouched.
+Этот документ описывает исходники ветки. Статус испытаний и ограничения перед выпуском приведены в [ROADMAP.md](ROADMAP.md). / This guide describes this source tree. See the [roadmap](ROADMAP.md) for outstanding acceptance tests. Check the version and revision of any downloaded build.
 
-**Исправить общие ярлыки** влияет на другие учётные записи. Для каждого файла в `shared-shortcut-backups` сохраняются журнал и резервная копия. Для продолжения прерванного переноса повторите команду. При конфликте существующие файлы сохраняются.
+<a id="modes"></a>
+## Режимы / Modes
 
-Unplugging a monitor temporarily projects missing groups onto an available display. **Bring groups on screen** in the tray saves their visible positions.
+| Возможность / Feature | Native · ShellHook | Fallback · без активной DLL / no active DLL |
+|---|---|---|
+| Подключение / Connection | Приложение проверяет SHA-256 и пытается подключить `DesktopOrganizer.ShellHook.dll` в потоке рабочего стола Explorer. / The app checks the digest and attempts to attach the DLL on Explorer’s desktop thread. | При недоступной DLL приложение работает через Win32 и Shell COM из своего процесса. / If the DLL is unavailable, the app uses Win32 and Shell COM from its own process. |
+| Группы / Groups | Заголовок, меню по правому клику, скруглённые углы, перемещение и размер. / Title bar, right-click menu, rounded corners, drag and resize. | Те же действия с группой. / Same group controls. |
+| Сворачивание / Collapse | Обработка `NM_CUSTOMDRAW` скрывает значки без установки файлового атрибута Hidden. Прежние записи Hidden обрабатываются отдельно. / Custom draw hides icons without setting Hidden. Previous Hidden entries are handled separately. | Парковка вне экрана. Для подходящих локальных файлов возможен атрибут Hidden. Облачные и неподтверждённые объекты остаются припаркованными. / Offscreen parking. Eligible local files may be marked Hidden. Cloud and unverified items stay parked. |
+| Настройка «Всегда скрывать» / Always hide | Фильтр отрисовки действует независимо от этой настройки. / Draw filtering applies either way. | При выключенной настройке обработка Hidden может откладываться, пока курсор на заголовке. / When off, applying Hidden may wait until the pointer leaves the title bar. |
+| Анимация и колесо / Animation and wheel | Частичная обрезка по рамке, прокрутка верхней группы и индикатор. Ctrl+колесо остаётся у Explorer. / Partial clipping, scrolling in the topmost group and a scroll indicator. Ctrl+wheel stays with Explorer. | Значки появляются целиком. Группа расширяется по содержимому, прокрутки внутри нет. / Whole icons, group sized to fit, no in-group scrolling. |
+| Quick-Hide | Двойной щелчок по свободному фону вне групп и позиций значков. / Double-click an empty area away from groups and icon positions. | Недоступно. / Unavailable. |
+| Возврат / Recovery | Отменить быстрое скрытие, затем Выход. При сбое проверить парковку, сетку и отрисовку. / Undo Quick-Hide, then Exit. Check parking, grid and rendering after failure. | Выход, затем при необходимости возврат атрибутов и проверка позиций. / Exit, then restore attributes if necessary and check positions. |
 
-При отключении монитора пропавшие группы временно отображаются на доступном экране. Команда **Вернуть группы на экран** в трее сохраняет видимые позиции.
+**64 группы / groups · 2048 значков / items.** При превышении любого лимита обрезка и прокрутка отключаются, группы расширяются по содержимому и возможен резервный путь Hidden даже при загруженной DLL. Это пределы моста. Для профиля действуют отдельные ограничения. / Exceeding either limit disables clipping and scrolling. Groups expand to fit and the fallback Hidden policy can apply even with the DLL loaded. These limits apply to the bridge. Profile limits are listed below.
 
-Колесо управляет верхней группой. При превышении 64 групп или 2048 значков рабочего стола группы расширяются по содержимому. Частичная обрезка отключена.
+В обоих режимах Explorer сохраняет владение значками. Приложение может менять их позиции и временно отключать привязку к сетке. Видимость вне экрана не гарантирует, что объект исключён из действий Explorer. Перед массовым удалением или открытием раскройте группы и проверьте выделение. / In both modes Explorer owns the items. The app can reposition them and temporarily suspend grid snapping. Offscreen items may participate in Explorer commands. Expand groups and verify selection before bulk actions.
 
-Команда **Отменить быстрое скрытие** в трее возвращает видимость. После перезапуска Explorer приложение повторяет регистрацию трея. При нескольких сбоях откроется окно настроек.
-The interface is available in English and Russian (Settings → Language).
+<a id="ru"></a>
+## Русский
 
-- **Install:** download `DesktopOrganizer-<version>-setup.exe` (per-user, no admin rights) or the portable
-  zip from [Releases](https://github.com/saintose1/DesktopOrganizer/releases). No .NET runtime required.
-- **Maintenance** — before updating or uninstalling, choose **Exit** in the tray. Setup checks desktop recovery before replacing files. If it reports a busy session, incomplete recovery or a locked module, keep the old installation and the recovery files. Retry after resolving the reported issue. Setup never restarts Explorer. Moving a portable copy requires confirming a new startup entry in Settings.
+### Установка и первый запуск
 
-- **Recovery** — when the native hook is unavailable, the fallback may hide eligible local items. After a crash run `DesktopOrganizer.App.exe --RestoreHidden=true`.
-  Unverified legacy entries require individual consent. Quiet recovery preserves unresolved records and exits with code 1.
-- **Build** with the .NET 10 SDK and MSYS2 UCRT64 g++ or an MSVC x64 developer prompt. Both `dotnet build DesktopOrganizer.sln` and `dotnet test DesktopOrganizer.sln` build and verify the native DLL. Use `scripts/publish.ps1 -Compiler g++.exe` or `-Compiler cl.exe` to package it.
+1. Выберите комплект одной версии на [странице выпусков](https://github.com/saintose1/DesktopOrganizer/releases). Установщик `DesktopOrganizer-<версия>-setup.exe` работает для текущего пользователя. Переносимый `DesktopOrganizer-<версия>-win-x64.zip` полностью распакуйте в отдельную папку. В обоих пакетах есть среда .NET. Не смешивайте файлы разных сборок.
+2. Проверьте, что Windows показывает значки. В меню рабочего стола снимите **Вид → Упорядочить значки автоматически**. Запустите `DesktopOrganizer.App.exe`. Один рабочий стол обслуживает один экземпляр независимо от папки данных.
+3. Откройте **Группы**, создайте группу и перетащите в неё значки. Тяните за заголовок, края или углы. Alt временно отключает привязку к краям и соседним группам. Щёлкните заголовок правой кнопкой для настройки. В редакторе есть предпросмотр, выравнивание заголовка и **Сбросить**.
+4. На **Обзоре** есть карта групп. Ctrl+K переводит фокус в поиск. Для карточек работают Tab, Enter и пробел. Через **Группы → Добавить поиск** можно создать отдельную кнопку поиска программ на рабочем столе. Она ищет ярлыки рабочего стола и меню «Пуск». При совпадении имён выберите источник. Enter открывает результат, Esc закрывает поиск.
+5. В **Настройках** выберите русский или английский язык, тему, раскрытие при наведении и длительность анимаций. Для новых профилей используется **Neutral Graphite Dark**. Доступны **Neutral Light**, тема Windows и системная высокая контрастность. Учитывается отключение анимации в Windows. Значки приложения и трея различаются.
 
-Windows-приложение для организации настоящих значков рабочего стола в группы **Fences**.
-Группы отображаются непосредственно на desktop Explorer, сохраняются между запусками
-и продолжают работать при скрытом главном окне.
+### Правила и общие ярлыки
 
-## Возможности
+В **Правилах** задайте, например, `*.png; *.lnk; Steam*`. Заключайте маски с разделителями в кавычки — `"Мои фото*.jpg"; "Отчёт, 1*"`. Знак `?` соответствует одному символу Unicode. Первой срабатывает подходящая обычная группа. Предпросмотр показывает совпадения по имени. Создание правила не переносит уже назначенные объекты. Исключаются виртуальные объекты и известные временные имена, включая `.tmp`, `.part` и `.crdownload`.
 
-- Создание, переименование и удаление Fences.
-- Drag за заголовок, resize за края/углы, collapse/expand прямо на desktop.
-- Hover expand свёрнутой группы с возвратом ручного состояния после ухода курсора.
-- Настоящие Explorer icons: штатные клики, double-click, multi-select, multi-drag
-  и перенос значков или выделенной группы внутрь/наружу Fence. Это не WPF-копии.
-- Скруглённые углы групп, плавная анимация сворачивания/раскрытия с попиксельной обрезкой значков
-  внутри рамки Fence (через нативную C++ DLL `DesktopOrganizer.ShellHook.dll` в потоке рабочего стола Explorer).
-- Прокрутка колёсиком мыши внутри компактных групп с индикатором полосы прокрутки.
-- Quick-Hide переключается двойным кликом по свободному фону. Выберите место вне групп и физических позиций значков, в том числе при показе рабочего стола обратно. Скрытые через ShellHook элементы теряют выделение и фокус. После раскрытия выберите нужные значки заново.
-- Контекстное меню заголовка Fence по ПКМ: свернуть/развернуть, настроить группу, создать новую, удалить.
-- При подключённой `DesktopOrganizer.ShellHook.dll` свёрнутые группы скрываются мгновенно в `NM_CUSTOMDRAW`
-  без изменения файлового атрибута `Hidden` и без вспышек при drop (если DLL недоступна, сохраняется
-  резервный out-of-process режим).
-- Кастомизация шрифта, размера, bold/italic, выравнивания и цвета заголовка;
-  независимые цвета/прозрачность header, body и border, live preview и color picker.
-- Длительности collapse/expand в Settings. Fence и значки используют общий animation
-  progress. Раскрытие и сворачивание позиционируют значки выбранной группы;
-  пользовательские данные не записываются на каждом кадре.
-- UI **Forest** (0.4.0): страницы «Обзор», «Группы», «Правила», «Настройки»; тёмная и светлая темы
-  (переключение в Настройках, по умолчанию как в Windows); баннер и мшистые значки категорий.
-  Подробнее: [docs/UI-FOREST.md](docs/UI-FOREST.md).
-- Страница «Правила»: все маски авто-сортировки списком, добавление/удаление и предпросмотр совпадений на рабочем столе.
-- Кнопка «Лесной стиль» в редакторе группы применяет тёмно-зелёный вид к выбранной группе.
-- Свёрнутые группы держат значки скрытыми до раскрытия. После ручного сворачивания
-  быстрый повторный клик доступен, пока курсор остаётся на заголовке. Опция
-  «Всегда скрывать значки свёрнутых групп» скрывает их и в этом случае.
-- Трей: крестик скрывает окно, один клик показывает его. «Выход» сохраняет состояние,
-  возвращает временно скрытые значки и корректно освобождает ресурсы.
-- Autostart для текущего пользователя через HKCU Run, без прав администратора.
-- Привязка Fence при перетаскивании: к краям экрана и к соседним Fence (Alt — без привязки).
-- Авто-сортировка: в «Оформление группы → Авто-сортировка» задаются маски имён
-  (`*.png; *.lnk; Steam*`); новые файлы на рабочем столе сами попадают в первую подходящую Fence.
-- В резервном режиме локальные объекты могут получать атрибут Hidden. Облачные и неподтверждённые объекты остаются припаркованными.
-  Закройте приложение через трей. Для аварийного возврата выполните `DesktopOrganizer.App.exe --RestoreHidden=true` с тем же каталогом данных.
-  Для старого списка путей и незавершённых операций потребуется подтверждение каждого скрытого объекта. При `--Quiet=true` эти записи сохраняются, при неполном возврате код выхода 1.
-  Журнал `hidden-icons.json` версии 2 привязан к пользователю Windows и идентификаторам файлов. После переноса объекта за пределы исходной папки верните его туда перед повтором.
-- «Группы → Исправить общие ярлыки» переносит назначенные общие `.lnk` после подтверждения.
-  Привязки сохраняются, оригиналы остаются в `shared-shortcut-backups` внутри папки данных.
-  Перенос выполняется при наличии прав на исходный ярлык и свободного имени на личном рабочем столе.
-- «Группы → Добавить поиск» создаёт перемещаемую кнопку поиска на рабочем столе.
-  Она ищет ярлыки рабочего стола и меню «Пуск». Enter открывает результат, Esc закрывает окно.
-- «Настройки → Обратная связь» открывает форму сообщения об ошибке в [GitHub Issues](https://github.com/saintose1/DesktopOrganizer/issues/new?template=bug_report.yml).
-- Окно настроек создаётся только при открытии и освобождается при закрытии в трей (меньше памяти).
-- Установщик без прав администратора и portable zip собираются `scripts/publish.ps1` и GitHub Actions.
-- Язык интерфейса: русский или английский (Настройки → Язык), по умолчанию — язык Windows.
-- JSON persistence, безопасная запись, обработка повреждённых данных,
-  логирование и восстановление подключения после потери Explorer.
+Внешний перенос из Проводника требует подтверждения OLE, места отпускания и состава новых объектов. Если подтверждения нет, например при загрузке из браузера, дождитесь готового файла и перенесите его с рабочего стола. К новым файлам по-прежнему применяются правила.
 
-## Требования
+**Исправить общие ярлыки** переносит назначенные общие `.lnk` на личный рабочий стол. **Другие пользователи потеряют эти ярлыки.** Требуются подтверждение и права на исходные файлы. При конфликте имён файлы не заменяются. Резервные копии и журналы находятся в `shared-shortcut-backups`. Для продолжения прерванного переноса повторите команду.
 
-- Windows 10/11 x64 с рабочим столом Explorer; приложение WPF, только для Windows.
-- .NET 10 SDK для сборки (`global.json` допускает стабильные SDK 10.0.100 и новее в ветке 10.0).
-- .NET 10 Desktop Runtime для запуска готовой framework-dependent сборки.
-- При первом восстановлении зависимостей нужен доступ к NuGet.
-- В меню desktop **Вид → Упорядочить значки автоматически** должно быть выключено.
-- Для сборки DLL нужен MSYS2 UCRT64 g++ или MSVC в x64 Developer PowerShell. Задайте `-p:ShellHookCompiler=g++.exe` или `-p:ShellHookCompiler=cl.exe`. Без параметра приоритет у доступного cl.exe. Для автономной сборки DLL используйте `./src/DesktopOrganizer.ShellHook/build.ps1 -Compiler g++.exe`.
+### Возврат и обновление
 
-## Сборка и тесты
+Крестик закрывает окно и оставляет приложение в трее. Повторный запуск с той же папкой и режимом в том же сеансе запрашивает показ окна. Windows может оставить фокус в другом приложении. `--StartInTray=true` и `--Quiet=true` не вызывают окно при повторном запуске. Если монитор отключён, команда **Вернуть группы на экран** сохраняет временные видимые позиции.
 
-Откройте PowerShell в корне клонированного репозитория:
+Чтобы прекратить интеграцию, выберите **Выход** в трее. Отключите автозапуск в настройках, если не хотите возобновлять её после входа. Для повторного включения запустите приложение обычным способом. Отдельного переключателя DLL нет. Для проверки fallback используйте отдельную копию ZIP в тестовой ВМ, как указано в [плане приёмки](docs/RELEASE-CHECKLIST.md). При нормальном подключении в `Logs` есть запись `ShellHook.Attached` для текущего запуска. Отсутствие DLL отмечается как `ShellHook.Missing`.
 
-```powershell
-dotnet restore DesktopOrganizer.sln
-dotnet build DesktopOrganizer.sln -c Debug --no-restore
-dotnet build DesktopOrganizer.sln -c Release --no-restore
-dotnet test DesktopOrganizer.sln -c Debug --no-build
-dotnet test DesktopOrganizer.sln -c Release --no-build
-./scripts/publish.ps1 -Compiler g++.exe
-```
+**После сбоя** откройте [RECOVERY.md](docs/RECOVERY.md), доступный также в папке приложения. Команда `--RestoreHidden=true` возвращает файловые атрибуты. Она не перемещает значки и не исправляет слой Проводника. Проверьте результат глазами и мышью.
 
-MSBuild каждый раз собирает ShellHook в отдельном каталоге obj. Хеш DLL встроен в Infrastructure и проверяется до загрузки. Локальный publish проверяет PE, импорты, экспорты и ZIP. Ключ `-RequireInstaller` требует Inno Setup 6, путь можно указать через `-Iscc`. Публичный выпуск требует защищённого тега `v<Version>`, environment `release`, секретов `SIGNING_PFX` (base64) и `SIGNING_PASSWORD`, переменной `RELEASE_THUMBPRINT`. Без них подписанный выпуск не создаётся. В provenance указаны ревизия, инструменты и хеши.
+Перед обновлением или удалением завершите восстановление в каждом профиле, выйдите через трей и скопируйте папку данных. Для ZIP распакуйте новую версию отдельно. После переноса подтвердите новый путь автозапуска в настройках. Для установленной версии используйте новый Setup или штатное удаление Windows. Проверка стандартного профиля может остановить обслуживание. Сохраните прежнюю сборку и журналы до устранения проблемы. При блокировке DLL сохраните работу, выйдите из сеанса Windows и повторите после входа. Автоматического обновления нет.
 
-Для `v0.1.0` проверены обе конфигурации: **0 ошибок/предупреждений,
-303 теста проходят в каждой**. Unit tests не заменяют проверку настоящих mouse/OLE
-жестов, визуальной плавности и конкретной конфигурации Explorer.
+<a id="en"></a>
+## English
 
-После точечных исправлений Explorer integration проверены Debug/Release и **360 тестов
-в каждой конфигурации**. Проверки на настоящем Explorer включают создание desktop item,
-удаление/уплотнение, rename, изоляцию обычного перемещения и восстановление состояния.
-Границы этих API-проверок и ручной checklist: [Explorer stabilization](docs/STABILIZATION-EXPLORER-20261017.md).
-Отдельно воспроизведён native OLE reflow скрытых значков и добавлен адресный возврат
-вытолкнутых items в прежнюю парковку: [Native OLE parking](docs/FIX-NATIVE-OLE-PARKING.md).
-Для короткой post-drop вспышки ускорены чтение текущих позиций и обработка отпускания мыши;
-исчезновение видимого flash ещё требует физической проверки. Для чёрных областей с
-Wallpaper Engine удалён layered/color-key режим Explorer ListView; используется его
-штатная прозрачность и native input. Проверки и ограничения:
-[Native wallpaper composition](docs/FIX-WALLPAPER-NATIVE-COMPOSITION.md).
-Возврат вытолкнутых Explorer значков в parking сделан устойчивым (без «застывания»),
-реакция на drop ускорена; idle-опрос Explorer снижен с 250 ms до 2 s:
-[Post-drop flash](docs/FIX-DROP-FLASH-REDRAW-HOLD.md). Возврат скрытых объектов и позиций при завершении сеанса требует проверки на стенде.
+### Install and start
 
-Журнал возврата `parked-icons.json` версии 2 сохраняет план до перемещения. Приложение читает старый массив координат. При неполном возврате записи остаются для следующего запуска. Перед откатом на старую версию завершите приложение через трей и сохраните резервную копию профиля.
+1. Choose one matching build from [Releases](https://github.com/saintose1/DesktopOrganizer/releases). Run the per-user `DesktopOrganizer-<version>-setup.exe` or extract the entire `DesktopOrganizer-<version>-win-x64.zip` to a separate folder. Both packages include .NET. Keep all binaries from the same build.
+2. On the Windows desktop, enable **View → Show desktop icons** and turn off **Auto arrange icons**. Start `DesktopOrganizer.App.exe`. Only one instance can manage a desktop, even with separate data directories.
+3. In **Groups**, create a group and drag desktop icons into it. Drag the title bar to move, or the edges and corners to resize. Hold Alt to bypass snapping to edges and nearby groups. Right-click the title bar to configure it. The editor includes live preview, title alignment and **Reset**.
+4. **Overview** has a group map. Ctrl+K focuses search. Use Tab and Enter or Space to open a card. **Groups → Add search** creates a desktop shortcut search button for Desktop and Start menu entries. Choose the source for duplicate names. Enter opens the result and Esc closes search.
+5. In **Settings**, choose Russian or English, theme, hover expansion and animation duration. New profiles use **Neutral Graphite Dark**. You can select **Neutral Light** or follow Windows. The app respects high contrast and disabled animations. The application and tray have distinct icons.
 
-Состояние временно отключённой сетки и перерисовки хранится в `shell-view.json`. Возврат применяется только при совпадении процесса Explorer, времени его старта и окон представления. При зависании Shell служба удерживает удалённый буфер до завершения вызова.
+### Rules and shared shortcuts
 
-## Изолированные проверки
+Under **Rules**, try `*.png; *.lnk; Steam*`. Quote patterns containing separators, such as `"My photos*.jpg"; "Report, 1*"`. A question mark matches one Unicode scalar. The first matching regular group wins. Preview shows name matches. Adding a rule leaves existing assignments in place. Virtual objects and known temporary names including `.tmp`, `.part` and `.crdownload` are excluded.
 
-В одном сеансе Windows только одна копия может управлять рабочим столом независимо от каталога данных. Устанавливайте DLL и приложение из одной сборки. Версия 2 протокола не использует общую память версии 1.
+External drops from Explorer require matching OLE events, release location and new items. If the source cannot be confirmed, as with some browser downloads, wait for the file and drag it from the desktop. Rules can still assign new items.
 
-Для проверки окна используйте `--NoDesktop=true --StorageDirectory <отдельная папка>`. Без пути создаётся отдельный временный профиль. Режим открывает только окно, без трея, автозапуска, миграции, восстановления файлов и подключения к Explorer. Не совмещайте его с `--RestoreHidden=true`.
-Для Benchmarks и изменяющих рабочий стол проб Diagnostics первый аргумент — `--isolated-session`. Он подтверждает, что вы используете отдельный тестовый сеанс Windows. Пробы работают с настоящей оболочкой, запускайте их только в тестовой ВМ после выхода из продукта.
+**Fix shared shortcuts** moves assigned public `.lnk` files to your personal desktop. **Other users lose those shortcuts.** Each move requires permission and confirmation. Name conflicts do not overwrite existing files. Backups and journals are under `shared-shortcut-backups`. Repeat the command to resume an interrupted move.
 
-## Запуск
+### Recovery and updates
 
-Повторный обычный запуск возвращает окно из трея для той же папки данных, учётной записи, сессии Windows и режима. `--Quiet=true`, `--StartInTray=true` и команды восстановления не вызывают окно. Если Windows ограничивает передачу фокуса, выберите открытое окно на панели задач.
+Closing the window keeps the app in the tray. Launching the same profile and mode again in your session requests that the owner show its window. Windows may keep focus elsewhere. Repeat launches with `--Quiet=true` or `--StartInTray=true` leave the window alone. After disconnecting a monitor, **Bring groups on screen** saves the temporary visible positions.
+
+To stop integration, choose **Exit** from the tray. Turn off startup in Settings to keep it off after sign-in. Launch normally to resume. There is no separate DLL toggle. To verify fallback, use a separate ZIP copy in a disposable VM as described in the [release checklist](docs/RELEASE-CHECKLIST.md). Check the current run in `Logs` for `ShellHook.Attached` or, if the DLL is missing, `ShellHook.Missing`.
+
+**After a crash**, follow [RECOVERY.md](docs/RECOVERY.md), also included in the application folder. `--RestoreHidden=true` handles file attributes only. Check positions, visibility and mouse input separately.
+
+Before updating or uninstalling, complete recovery for every profile, exit from the tray and back up your data directory. Extract each new ZIP to a fresh folder. Confirm startup registration in Settings after moving it. For installed copies, run the new Setup or uninstall through Windows. Maintenance checks the default profile and may stop for unresolved recovery. Keep the old build and journals. For a locked DLL, save your work, sign out and retry after signing in. Updates are manual.
+
+## Данные и конфиденциальность / Data and privacy
+
+- Папка по умолчанию для обоих пакетов / Default profile for both packages — `%LOCALAPPDATA%\DesktopOrganizer`. Параметр `--StorageDirectory` меняет каталог, но не изолирует рабочий стол. / A custom data directory alone still uses the real desktop.
+- `fences.json`, `settings.json` — снимки групп и настройки. Предыдущая версия хранится в `.previous`. Сохраните все копии до ручного восстановления при остановленном приложении. / Group and settings snapshots have separate previous versions. Keep all copies before manual recovery with the app stopped.
+- Группы и парковка / Groups and parking — 64 MiB per file. Настройки / Settings — 64 KiB. До / Up to 4096 groups, 100000 assignments and 16 JSON levels. Координаты и границы / Coordinates and edges — ±16777216 px.
+- `hidden-icons.json`, `parked-icons.json`, `shell-view.json`, `desktop-presentation.json` — журналы возврата файлов, позиций, сетки и отрисовки. / File visibility, position, view and presentation recovery journals. Keep unresolved records private and intact.
+- В новых журналах приложения (`Logs`, до 14 файлов по 10 МиБ) остаются компонент, этап, числовые показатели и тип ошибки с HRESULT. Не публикуйте старые логи, пути, снимки экрана или файлы профиля. / New application logs retain component, stage, numeric metrics and error type with HRESULT. Keep old logs, paths, captures and profiles private.
+- В **Настройках** открывается [публичная форма ошибки](https://github.com/saintose1/DesktopOrganizer/issues/new?template=bug_report.yml). В сборке из исходников `DesktopOrganizer.Diagnostics --report-preview` показывает версию, сборку Windows и счётчики поверхностей при доступном Explorer. Проверьте текст перед отправкой. / **Settings** opens the public issue form. The source-built diagnostic preview requires Explorer and displays version, Windows build and surface counts. Review it before sharing.
+
+<a id="build"></a>
+## Сборка и проверка / Build and verify
+
+Windows x64, PowerShell 7, .NET 10 SDK (`global.json`), NuGet, MSYS2 UCRT64 g++ or MSVC x64 Developer PowerShell. Для запуска обычной сборки нужен .NET 10 Desktop Runtime. / Framework-dependent builds require the .NET 10 Desktop Runtime.
+
+Из корня репозитория / From the repository root
 
 ```powershell
-dotnet run --project src/DesktopOrganizer.App -c Release
+if (Test-Path ./.tools/dotnet/dotnet.exe) {
+    $env:DOTNET_ROOT = (Resolve-Path ./.tools/dotnet).Path
+    $env:PATH = "$env:DOTNET_ROOT;$env:PATH"
+}
+foreach ($configuration in 'Debug','Release') {
+    dotnet build DesktopOrganizer.sln --artifacts-path ./artifacts/astra -c $configuration -warnaserror
+    if ($LASTEXITCODE) { throw 'Build failed' }
+    dotnet test DesktopOrganizer.sln --artifacts-path ./artifacts/astra -c $configuration --no-build
+    if ($LASTEXITCODE) { throw 'Tests failed' }
+}
+dotnet ./artifacts/astra/bin/DesktopOrganizer.Diagnostics/release/DesktopOrganizer.Diagnostics.dll --self-test
+dotnet ./artifacts/astra/bin/DesktopOrganizer.Benchmarks/release/DesktopOrganizer.Benchmarks.dll --ui-self-test
 ```
 
-После сборки запускайте EXE напрямую или создайте на него обычный ярлык Windows:
+MSBuild собирает DLL в изолированном obj, проверяет PE, импорты и экспорты и встраивает SHA-256 в Infrastructure. Выбор компилятора — `-p:ShellHookCompiler=g++.exe` или `-p:ShellHookCompiler=cl.exe`. По умолчанию при доступности выбран MSVC. / MSBuild builds the hook in obj, verifies the binary and embeds its digest. MSVC takes priority when available. Both test configurations require the DLL and use private windows for native tests.
+
+Только просмотр интерфейса / UI-only preview
 
 ```powershell
-& ./src/DesktopOrganizer.App/bin/Release/net10.0-windows/DesktopOrganizer.App.exe
+$profileDir = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))
+& ./artifacts/astra/bin/DesktopOrganizer.App/release/DesktopOrganizer.App.exe --NoDesktop=true --StorageDirectory $profileDir
 ```
 
-Запуск сразу в трее:
+В этом режиме нет подключения к Explorer, трея, управления автозапуском и восстановления. / This mode skips Explorer integration, the tray, startup registration and recovery. Never combine it with `--RestoreHidden=true`.
+
+Локальный неподписанный пакет / Local unsigned package
 
 ```powershell
-& ./src/DesktopOrganizer.App/bin/Release/net10.0-windows/DesktopOrganizer.App.exe --StartInTray=true
+./scripts/publish.ps1 -Compiler g++.exe -ArtifactRoot ./artifacts/astra
 ```
 
-На странице **Fences** создайте группу и настройте внешний вид. Позицию и размер
-меняйте мышью на desktop. Перенесите значки в её тело: header/рамка принимают
-ввод Fence, content пропускает штатный ввод Explorer. На странице **Settings**
-доступны autostart, hover expand и длительности анимации.
+Для MSVC замените компилятор на `cl.exe`. Для обязательной сборки установщика добавьте `-RequireInstaller -Iscc <путь-к-ISCC.exe>` с Inno Setup 6. / Use `cl.exe` for MSVC. Add `-RequireInstaller -Iscc <path-to-ISCC.exe>` for mandatory Inno Setup 6 packaging. ZIP, Setup and provenance go under the selected artifact root. The [release checklist](docs/RELEASE-CHECKLIST.md) covers verification, signing and manual tests.
 
-Закрытие окна сохраняет процесс в трее. Для полного завершения выберите
-**ПКМ по значку трея → Выход**; перед заменой сборки завершайте приложение так же.
-Автозапуск привязан к пути EXE. После переноса portable-копии включите его в настройках и подтвердите замену. При слишком длинном пути недоступна только эта настройка.
-Перед обновлением или удалением выберите **Выход** в трее. Установщик проверяет восстановление значков и свойств Проводника. Если приложение занято или возврат не подтверждён, сохраните старую установку и журналы. Устраните причину и повторите попытку. Установщик не перезапускает Проводник. Старая занятая версионная DLL может остаться до следующего обслуживания. При блокировке удаления выйдите из сеанса Windows и повторите после входа. Для дополнительных профилей завершите восстановление с их собственным каталогом данных.
-Установщик: `DesktopOrganizer-<версия>-setup.exe` из GitHub Releases или `scripts/publish.ps1`.
+## Архитектура и ограничения / Architecture and limits
 
-## Данные и приватность
-
-Автономные проверки `DesktopOrganizer.Diagnostics --self-test` и `DesktopOrganizer.Benchmarks --ui-self-test` не подключаются к рабочему столу. Реальные smoke-сценарии запускайте с `--isolated-session` только в одноразовом профиле. Для сохранения изображений в Benchmarks после этого флага явно добавьте `--include-images`. Закройте приложение в том же сеансе. Для проверки после аварийного прерывания сравните исходный снимок с инвентарём после восстановления и проверьте оставшиеся тестовые файлы. Не удаляйте файлы только по префиксу имени.
-
-Новые локальные снимки позиций содержат `Complete`, `Count`, `Positions`. Восстановление также принимает старые массивы. Неполное перечисление или пропавший объект блокируют замену снимка.
-
-В журнал записываются этап, компонент, числовые показатели и тип ошибки с HRESULT. Для публичного отчёта сначала просмотрите вывод `DesktopOrganizer.Diagnostics --report-preview`. В нём только версия, сборка Windows и количество поверхностей. Файлы позиций содержат пути и нужны для локального восстановления. Снимки экрана могут захватить другие приложения. Получайте их только явной командой в изолированном профиле и не публикуйте без проверки. Старые логи предыдущих версий могут содержать личные данные.
-
-По умолчанию группы, settings, recovery journals и логи находятся в
-`%LOCALAPPDATA%\DesktopOrganizer`. Для проверки без изменения основного профиля:
-
-```powershell
-dotnet run --project src/DesktopOrganizer.App -- --StorageDirectory "$env:TEMP/DesktopOrganizer-manual-check"
-```
-
-GitHub используется как **приватный backup исходников**. Пользовательские
-`fences.json`, settings, логи, dumps, `.tools`, SDK/cache и результаты проверок
-исключены из Git. При необходимости отдельно сохраните папку профиля пользователя.
-
-## Архитектура
-
-- `DesktopOrganizer.Core` — immutable models, validation, чистая геометрия и расчёт прокрутки.
-- `DesktopOrganizer.ShellHook` — нативная C++ Win32 DLL (сборка для x64) для `SetWindowSubclass` на `SHELLDLL_DefView`/`SysListView32`, `NM_CUSTOMDRAW` скрытия/обрезки, скролла и Quick-Hide.
-- `DesktopOrganizer.Infrastructure` — JSON, Windows settings, Win32/Shell COM interop и `ShellHookBridge`.
-- `DesktopOrganizer.App` — WPF/MVVM, DI, presentation, страницы и tray lifecycle.
-- `tests/DesktopOrganizer.Tests` — unit/contract и сквозные нативные `SysListView32` tests.
-- `tools/` — исходники диагностических, benchmark и branding utilities;
-  их локальные outputs не входят в repository.
-
-Приложение не подменяет Explorer, использует нативную DLL в процессе Explorer и не создаёт полноэкранный overlay. При неподтверждённом возврате из обработчика отключённая DLL может оставаться загруженной до завершения Explorer.
-
-## Ограничения и checkpoints
-
-Иерархия Explorer зависит от Windows; неизвестная конфигурация может давать
-Disconnected. Shell API не гарантирует атомарный compositor commit между процессами.
-Настоящие значки при анимации появляются/скрываются целиком, без fade или частичного
-обрезания; частота зависит от нагрузки Explorer. Mixed-DPI и полный logout/login
-с autostart требуют проверки на конкретном компьютере.
-
-- `v0.1.0` — checkpoint с Lavender HUD, customization, tray и animation polish.
-- `pre-ui-redesign-stable` — сохранённая точка возврата до редизайна интерфейса.
-- `pre-explorer-stabilization-20261013` — локальная точка возврата перед исправлением
-  wallpaper composition, удаления элементов и изоляции desktop drag.
-- [Roadmap](ROADMAP.md), [Forest UI](docs/UI-FOREST.md), [прежний UI Lavender HUD](docs/UI-DESIGN-MAGICPATH.md),
-  [animation pipeline / checklist](docs/FENCE-ANIMATION-PIPELINE.md),
-  [tray lifecycle](docs/MILESTONE-TRAY.md), [Explorer rendering](docs/MILESTONE-RENDERING.md).
-
-Milestone reports в `docs/` сохранены как история разработки; описание старого UI
-в них относится к соответствующему этапу.
+- [Core](src/DesktopOrganizer.Core/README.md) — модели, геометрия, правила и размещение / models, geometry, rules and placement.
+- App — WPF, MVVM, DI, Neutral UI, [иконки / icons](src/DesktopOrganizer.App/Assets/Branding/README.md). Infrastructure — Win32, Shell COM, хранение / storage. ShellHook — C++ x64, `WH_CALLWNDPROC` bootstrap, subclasses on `SHELLDLL_DefView` and `SysListView32`, protocol v2. Нет полноэкранного overlay или WPF-копий значков. / No fullscreen overlay or WPF icon replicas.
+- На живом рабочем столе состояние хоста проверяется каждые 2 с, значки дополнительно опрашиваются каждые 15 с. / See [performance](docs/PERFORMANCE.md) for timer conditions and measurement limits.
+- При неподтверждённом возврате callback отключённая DLL может оставаться в Explorer до завершения процесса. При сбое возврат сетки, отрисовки и позиций требует проверки. / If callback completion is uncertain, an inactive DLL can remain mapped until Explorer exits. Check grid, rendering and positions after a failure.
+- Тесты не подтверждают физический ввод, mixed DPI, работу всех версий Explorer или длительную работу с Wallpaper Engine. / Physical input, mixed DPI, Explorer variants and long Wallpaper Engine sessions require separate validation. [История инцидента / Incident history](docs/EXPLORER-EXIT-RECOVERY.md).

@@ -1,5 +1,9 @@
 # Explorer stabilization — 17 октября 2026
 
+> **Архив / Archive** · [Текущая версия / Current guide](../README.md#modes)
+>
+> Сценарии относятся к указанной ревизии. Для текущей версии нужны отдельные прогоны с DLL и без неё.
+
 Только исправления wallpaper composition, устаревших assignments и изоляции desktop drag.
 Lavender HUD, appearance model, анимации, tray и autostart не перерабатывались.
 До изменений создан локальный annotated tag `pre-explorer-stabilization-20261013`.

@@ -1,5 +1,9 @@
 # Wallpaper Engine / native Explorer composition
 
+> **Архив / Archive** · [Текущая версия / Current guide](../README.md#modes)
+>
+> The native wallpaper findings still inform the current design. The earlier OOM cause and a long Wallpaper Engine run remain open.
+
 Local rollback before this change: `pre-wallpaper-composition-fix-20261017` (`94f254a`).
 User data and actual positions were backed up under ignored `.tools/`.
 

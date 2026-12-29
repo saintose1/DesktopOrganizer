@@ -1,5 +1,25 @@
 # Roadmap
 
+## Статус текущей ветки
+
+[Режимы и ограничения](README.md#modes) · [Восстановление](docs/RECOVERY.md) · [Приёмка пакета](docs/RELEASE-CHECKLIST.md) · [CI по ревизиям](https://github.com/saintose1/DesktopOrganizer/actions/workflows/build.yml)
+
+Версия в исходниках — 0.7.0. Для проверки конкретной сборки сопоставьте SHA исходной ревизии в provenance с результатом CI. Числа тестов в архиве относятся только к старым ревизиям. Открытые проверки ниже остаются условиями выпуска 1.0.
+
+| Область | Реализовано | Локальные проверки и границы API replay | Физическая приёмка текущей ветки |
+|---|---|---|---|
+| ShellHook x64 | Подключение по умолчанию, протокол v2, NM_CUSTOMDRAW, прокрутка, Quick-Hide | Скрытые окна теста и настоящий SysListView32 в процессе тестов. Реальный Explorer не использовался | Открыта |
+| Резервный режим | Парковка, атрибут Hidden с проверкой файлов, журнал возврата | Контракты, ошибки журналов, локальные файлы. Нет replay живого рабочего стола | Открыта |
+| Группы и правила | Меню заголовка, скруглённые углы, оформление, перенос, маски | Геометрия, события, сверка назначений. Нужен настоящий OLE | Открыта |
+| Neutral Graphite Dark и Neutral Light | Новые значки приложения, трея и категорий, карта, клавиатура и RU/EN | WPF без показа окна, размеры и векторные ресурсы, сценарии смены языка | Открыта |
+| Выход и обслуживание | Обычный выход, восстановление, установщик и ZIP | Проверки журналов, сборка и статическая сверка пакета. Требуются установка, обновление и удаление | Открыта |
+
+Отдельно остаются автообновление и решение о поддержке других архитектур Windows. Выпуск win-x64 обновляется вручную. Не считать исторические результаты подтверждением отсутствия вспышек, зависаний, OOM или безусловной выгрузки DLL.
+
+## Открытые проверки
+
+- [ ] Повторить длительный тест с Wallpaper Engine и обычными обоями. Сравнить память, USER/GDI, DWM, отклик и восстановление после потери оболочки. Отдельно воспроизвести [инцидент с невидимым рабочим столом](docs/EXPLORER-EXIT-RECOVERY.md) на ВМ. Проверить и видимость, и клики.
+- [ ] Сверить иконки в Explorer, установщике, меню «Пуск» и трее после обновления. Проверить комплект на чистой Windows без установленного .NET.
 - [ ] Снять на ВМ сопоставимые Debug и Release замеры по [протоколу](docs/PERFORMANCE.md). Устаревший константный ноль SetWindowPos не считать измерением.
 
 - [ ] Проверить повторный запуск из трея в отдельной сессии, фокус, разные профили, смену языка при пустом выборе и видимость ошибок в RU/EN.
@@ -38,12 +58,19 @@
 
 - [x] Кнопка в настройках открывает существующую форму сообщения об ошибке в GitHub Issues.
 
+## Архив этапов разработки
+
+Далее сохранены сведения о прежних версиях и планах на момент каждого этапа. Архивные команды могут обращаться к живому рабочему столу. Для новых испытаний пользуйтесь только текущими инструкциями выше.
+
+<details>
+<summary>История разработки и прежние результаты</summary>
+
 ## Стабилизация Explorer — октябрь 2026
 
-- [ ] Критический exit/crash incident: после исчезновения процесса остаётся невидимый и mouse-transparent desktop layer. Пользовательский desktop восстановлен однократным разрешённым restart Explorer без изменения 65 позиций; причина завершения и предотвращение повторения ещё не подтверждены: [recovery](docs/EXPLORER-EXIT-RECOVERY.md).
+- _План этапа._ Критический exit/crash incident: после исчезновения процесса остаётся невидимый и mouse-transparent desktop layer. Пользовательский desktop восстановлен однократным разрешённым restart Explorer без изменения 65 позиций; причина завершения и предотвращение повторения ещё не подтверждены: [recovery](docs/EXPLORER-EXIT-RECOVERY.md).
 - [x] Удалён layered/color-key режим Explorer ListView и обходной mouse forwarding; native parent-backed transparency сохраняет wallpaper, body и прямой Explorer input. Debug/Release — 360 tests, 0 warnings/errors: [исправление](docs/FIX-WALLPAPER-NATIVE-COMPOSITION.md).
 - [x] Пользователь подтвердил native marquee, перенос обычного значка, повторный collapse/expand и выход новой native-composition сборки: обои, значки и ЛКМ/ПКМ после выхода работают.
-- [ ] Длительная работа с Wallpaper Engine и отдельное подтверждение physical multi-icon OLE drag новой сборки; причина прежнего OOM остаётся открытой.
+- _План этапа._ Длительная работа с Wallpaper Engine и отдельное подтверждение physical multi-icon OLE drag новой сборки; причина прежнего OOM остаётся открытой.
 
 - [x] Локальная точка возврата `pre-explorer-stabilization-20261013`, пользовательские данные сохранены отдельно.
 - [x] Активация прозрачности ListView после создания/render/Z-order собственных поверхностей; обратимое восстановление исходных свойств.
@@ -55,11 +82,11 @@
 - [x] Адресный возврат только вытолкнутых, не перетаскивавшихся items свёрнутых групп в их прежние координаты, в общей drop transaction без Arrange/JSON.
 - [x] Debug/Release: 359 tests, 0 warnings/errors; regression для наблюдавшегося OLE reflow, сохранности обычного drop point и отмены idle read при новом жесте.
 - [x] Пользователь подтвердил устранение постоянного выпадения после исправления parking lifecycle: [проверка](docs/FIX-NATIVE-OLE-PARKING.md).
-- [ ] Убрать короткую вспышку между native OLE reflow и parking commit.
+- _План этапа._ Убрать короткую вспышку между native OLE reflow и parking commit.
 - [x] Ускорен post-drop snapshot через проверенные Shell identities; idle inventory read отменяется при press, release обслуживается с Input priority. Физическое отсутствие flash ещё не подтверждено.
 - [x] Повторный native smoke больше не воспроизводит чёрный фон при startup surfaces после удаления color key; дальнейшая физическая/длительная проверка остаётся выше.
 - [x] Debug/Release: 0 warnings/errors, 350 tests; actual Shell/API smoke и восстановление всех 65 исходных позиций.
-- [ ] Подтверждение реальными mouse/OLE gestures с Wallpaper Engine: новый ярлык, обычный drag рядом с expanded/collapsed Fences, multi-drag и hover.
+- _План этапа._ Подтверждение реальными mouse/OLE gestures с Wallpaper Engine: новый ярлык, обычный drag рядом с expanded/collapsed Fences, multi-drag и hover.
 - Отчёт и оставшиеся ручные проверки: [Explorer stabilization](docs/STABILIZATION-EXPLORER-20261017.md).
 
 ## Приватный checkpoint v0.1.0
@@ -87,7 +114,7 @@
 - [x] Prepared Shell identities/coordinates, без SetRedraw(false) и JSON на кадрах; persistence после verification.
 - [x] Убран повторный SetRedraw(true) на кадрах: одно завершение на transition, без двойного Explorer repaint.
 - [x] Тесты easing, длительностей, сохранения, Dispatcher completion/cancellation и ошибок renderer.
-- [ ] Физическая проверка плавности hover/кнопки, icon gestures и Win+D после анимации.
+- _План этапа._ Физическая проверка плавности hover/кнопки, icon gestures и Win+D после анимации.
 - [x] Animation cadence от DWM при скрытом WPF окне; coalescing очереди и абсолютное cubic easing.
 - [x] Cached height-only native presentation: без WPF rasterization и роста DIB; пустой Fence без Explorer repaint.
 - [x] Измерение 0,15/0,25/0,4 с, FPS/интервалов, ULW/region времени и количества repaint.
@@ -103,7 +130,7 @@
 - [x] Настоящий current-user autostart с чтением Windows state; GUI enable/readback/disable.
 - [x] Multi-size application/tray ICO и подключение к EXE/window/taskbar/tray.
 - [x] Debug/Release: 0 warnings/errors, 223 tests в каждой конфигурации. UI create/edit/restart, Settings, resize, hide/show проверены.
-- [ ] Финальная физическая проверка tray single click, Win+D, OLE multi-drag и всех desktop жестов после UI.
+- _План этапа._ Финальная физическая проверка tray single click, Win+D, OLE multi-drag и всех desktop жестов после UI.
 
 ## Трей перед редизайном UI
 
@@ -139,8 +166,8 @@
 - [x] Добавить редактирование X/Y/Width/Height и сохранение применённых изменений.
 - [x] Добавить команды ViewModel и проверки ввода.
 - [x] Проверить сценарий в WPF: две группы, изменение, удаление, перезапуск и повреждённый JSON.
-- [ ] Добавить настройку внешнего вида и визуальное размещение групп.
-- [ ] Проверить клавиатурную навигацию, DPI и несколько мониторов.
+- Позднее добавлены оформление и размещение групп.
+- _План этапа._ Проверить клавиатурную навигацию, DPI и несколько мониторов.
 
 ## Этап 4 — Интеграция с рабочим столом
 
@@ -152,8 +179,8 @@
 - [x] Проверка реального desktop, Show Desktop, создания/изменения/удаления и перезапуска приложения.
 - [x] Manual checklist и read-only диагностика HWND/стилей/реальных экранных пикселей.
 - [x] Сборка без ошибок/предупреждений, все 50 тестов проходят.
-- [ ] Проверить восстановление после реального перезапуска Explorer.
-- [ ] Проверить конфигурацию WorkerW, mixed DPI и несколько мониторов.
+- _План этапа._ Проверить восстановление после реального перезапуска Explorer.
+- _План этапа._ Проверить конфигурацию WorkerW, mixed DPI и несколько мониторов.
 - [x] Чтение/организация иконок вынесены в отдельный запрошенный milestone этапа 6.
 
 ## Этап 5 — Интерактивные desktop Fences
@@ -166,8 +193,8 @@
 - [x] Мониторные work areas, отрицательные координаты, защита доступности заголовка.
 - [x] Build: 0 ошибок/предупреждений; 82 теста, включая geometry DPI и persistence.
 - [x] Запуск, реальная desktop surface, native parent/стили и восстановление после запуска.
-- [ ] Подтвердить мышью drag, все 8 resize handles, collapse/expand и restart после жестов.
-- [ ] Реальные 125/150%, несколько мониторов, Win+D и Explorer restart во время gesture.
+- _План этапа._ Подтвердить мышью drag, все 8 resize handles, collapse/expand и restart после жестов.
+- _План этапа._ Реальные 125/150%, несколько мониторов, Win+D и Explorer restart во время gesture.
 - [x] Пользователь запросил следующий отдельный milestone desktop icons.
 
 ## Этап 6 — Производительность и настоящие desktop icons
@@ -188,8 +215,8 @@
 - [x] Реальный Explorer при 150%: три ярлыка, move/resize/collapse/restore/removal;
   исходные позиции после smoke восстановлены.
 - [x] Полный повторный запуск App, две группы и две настоящие иконки восстановлены.
-- [ ] Реальные быстрые mouse gestures, восемь resize handles, OLE drop и запуск иконки.
-- [ ] Win+D, реальные 100/125%, mixed DPI, WorkerW и Explorer restart.
+- _План этапа._ Реальные быстрые mouse gestures, восемь resize handles, OLE drop и запуск иконки.
+- _План этапа._ Win+D, реальные 100/125%, mixed DPI, WorkerW и Explorer restart.
 
 ## Этап 7 — Визуальная стабильность и синхронизация
 
@@ -204,9 +231,9 @@
 - [x] Actual Explorer API replay: empty/10 icons, drag/resize, collapse/expand, restart;
   исходные позиции и ListView properties восстановлены после проверки.
 - [x] Просмотрены реальные снимки: single current frame, uniform alpha, icons следуют за Fence.
-- [ ] Подтвердить физические быстрые gestures, OLE in/out, double click и субъективную
+- _План этапа._ Подтвердить физические быстрые gestures, OLE in/out, double click и субъективную
   синхронность на мониторе по docs/MILESTONE-RENDERING.md.
-- [ ] Другие Explorer builds, реальные 100/125%, mixed DPI, WorkerW, crash/restart Explorer.
+- _План этапа._ Другие Explorer builds, реальные 100/125%, mixed DPI, WorkerW, crash/restart Explorer.
 
 ## Этап 8 — Подготовка к выпуску
 
@@ -216,7 +243,7 @@
 - [x] Multi-drag in/out: весь dragged set, один affected layout proposal и commit.
 - [x] Shared pre-DOWN selected set/initial positions; Shell hit-test различает пустой desktop и прозрачное место внутри icon.
 - [x] Стабильный ListView backing во время marquee; без Fence свойства не меняются.
-- [ ] Подтвердить native marquee pixels физическим жестом: A/B 0–6; новый основной режим — native outline.
+- _План этапа._ Подтвердить native marquee pixels физическим жестом: A/B 0–6; новый основной режим — native outline.
 - [x] Final read/layout/bulk внутри короткой STA redraw lease; readback/journal/save после redraw.
 - [x] Удалены per-item fallback и повторные bulk writes при успешном post-drop; timestamps включают composition repaint.
 - [x] Native lease/property и five-item positioning probes с восстановлением.
@@ -237,7 +264,7 @@
   Freeze только на positioning, без enumeration/layout. Реальный probe ~4,7 ms.
 - [x] Debug/Release 0 warnings/errors; 207 tests. API smoke: assignment/grid,
   drag/resize/collapse/restart/drop-out; все 54 исходные позиции восстановлены.
-- [ ] Physical acceptance новой сборки: marquee без регрессии, single/multi icon
+- _План этапа._ Physical acceptance новой сборки: marquee без регрессии, single/multi icon
   drag desktop/Fence in/out без видимого flash, обычные клики.
 - [x] GetSelection/IShellItemArray вместо пропускающего items обхода GetSelectedItem;
   реальный probe: 0,1,2,3 → полный set из 4, anchor и initial positions, пустой set без ошибки.
@@ -245,7 +272,7 @@
 - [x] Debug/Release: 0 warnings/errors; 206 tests в каждой конфигурации.
 - [x] Actual API rendering regression: empty/10 icons, drag/resize/collapse/restart;
   полный snapshot 54 icons и original properties восстановлены после проверки.
-- [ ] Manual acceptance: native marquee pixels, group OLE in/out, blink, double click,
+- _План этапа._ Manual acceptance: native marquee pixels, group OLE in/out, blink, double click,
   collapse/restart и быстрые реальные Fence gestures. Milestone не закрыт до подтверждения
   сценариев A–D реальной мышью. API replay не считается этим acceptance.
 
@@ -257,13 +284,13 @@
 headless native hook lifecycle проходят. Отдельная GUI-копия и реальная surface
 проверены; Explorer рамка выделения и multiple-icon drag проверяются пользователем.
 
-- [ ] Добавить интеграционные проверки и диагностику.
-- [ ] Проверить производительность и доступность UI.
-- [ ] Подготовить публикацию, установщик и инструкции обновления.
+- _План этапа._ Добавить интеграционные проверки и диагностику.
+- _План этапа._ Проверить производительность и доступность UI.
+- Позднее добавлены скрипт упаковки, установщик и руководство обновления.
 
 Post-drop flash и застывание припаркованных значков: устойчивый re-park, быстрая реакция
-(docs/FIX-DROP-FLASH-REDRAW-HOLD.md). Idle-опрос inventory снижен до 2 s.
-- [ ] Физически подтвердить отсутствие вспышки при drop и поведение при удалении.
+(docs/FIX-DROP-FLASH-REDRAW-HOLD.md). Здесь указан исторический период опроса. Сейчас проверка хоста и инвентаризации раздельны.
+- _План этапа._ Физически подтвердить отсутствие вспышки при drop и поведение при удалении.
 
 ## 0.2.0 — 7 ноября 2026
 
@@ -272,9 +299,9 @@ Post-drop flash и застывание припаркованных значк�
 - [x] Привязка Fence к краям экрана и соседним Fence; авто-сортировка новых файлов по маскам.
 - [x] MIT License, GitHub Actions (build/test/publish/installer), Inno Setup (per-user), README EN.
 - [x] Координатор разнесён на partial-файлы (drop, concealment, transitions, auto-sort).
-- [ ] Прокрутка внутри Fence: настоящие значки Explorer нельзя обрезать по рамке без замены рендера.
-- [ ] Быстрое скрытие всех значков двойным кликом, контекстное меню Fence, проверка нескольких мониторов.
-- [ ] Автообновление (после первых релизов на GitHub).
+- Позднее в ShellHook добавлены прокрутка и обрезка значков в NM_CUSTOMDRAW.
+- Позднее реализованы Quick-Hide и меню заголовка. Приёмка на нескольких мониторах остаётся открытой.
+- _План этапа._ Автообновление (после первых релизов на GitHub).
 
 ## 0.3.0 — 7 ноября 2026
 
@@ -294,10 +321,10 @@ Post-drop flash и застывание припаркованных значк�
 - [x] Иконки приложения и трея в стиле Forest (векторный папоротник, 8 размеров).
 - [x] Быстрое повторное раскрытие свёрнутой группы, пока указатель остаётся на её заголовке.
 - [x] Сворачивание: quadratic ease-out вместо ease-in-out; анимации окна (`Views/Motion`) с учётом настроек Windows.
-- [ ] Физически проверить мгновенное раскрытие наведением и кликом, drop рядом со свёрнутой группой, перетаскивание из другого окна.
-- [ ] Физически проверить группу с «Лесным стилем» на рабочем столе поверх обоев и Wallpaper Engine.
-- [ ] Раздел «Профили» из референса: нужна реальная реализация (сохранение/применение раскладок), пока не добавлен.
-- [ ] Debug-сборка перед коммитом (при работе приложения из bin/Debug файлы заблокированы).
+- _План этапа._ Физически проверить мгновенное раскрытие наведением и кликом, drop рядом со свёрнутой группой, перетаскивание из другого окна.
+- _План этапа._ Физически проверить группу с «Лесным стилем» на рабочем столе поверх обоев и Wallpaper Engine.
+- _План этапа._ Раздел «Профили» из референса: нужна реальная реализация (сохранение/применение раскладок), пока не добавлен.
+- _План этапа._ Debug-сборка перед коммитом (при работе приложения из bin/Debug файлы заблокированы).
 
 ## Системная интеграция и плавность Fences
 
@@ -311,26 +338,28 @@ Post-drop flash и застывание припаркованных значк�
 - [x] Раскрытие двигает первый ряд на видимое расстояние. Значки, ранее убранные атрибутом Hidden, также участвуют в общем переходе после того, как Explorer вернёт их в представление.
 - [x] Обычный drop читает позиции только назначенных значков свёрнутых групп при стабильном снимке Explorer. При изменении состава рабочего стола используется проверенное полное чтение.
 - [x] Убрано фоновое восстановление всех свёрнутых значков после паузы. Скрытые элементы возвращаются по запросу на раскрытие конкретной группы.
-- [ ] Повторить физический drop с ярлыками общего рабочего стола без права записи атрибутов. На такой конфигурации Explorer может показать значок между завершением жеста и возвратом за экран.
+- _План этапа._ Повторить физический drop с ярлыками общего рабочего стола без права записи атрибутов. На такой конфигурации Explorer может показать значок между завершением жеста и возвратом за экран.
 - [x] Перенос общих ярлыков в личный профиль после подтверждения и отдельная группа поиска программ.
-- [ ] Покадровая проверка быстрого физического drop на рабочем столе и drop из окна Проводника в обоих режимах скрытия. Отдельно сравнить запуск анимации после простоя с эталоном.
+- _План этапа._ Покадровая проверка быстрого физического drop на рабочем столе и drop из окна Проводника в обоих режимах скрытия. Отдельно сравнить запуск анимации после простоя с эталоном.
 
 ## Очистка архитектуры и оптимизация простоя
 
 - [x] Удалён неиспользуемый код прежних подходов (`ExplorerBackgroundMouse`, `MarqueeCompositionGate`, неиспользуемый `NativeSelection` state); диагностические пробы (`DesktopDiagnostics`, `ProbeSelectionEnumeration`, `ProbeRedrawVisibility`) вынесены из production `Infrastructure` в `tools/DesktopOrganizer.Diagnostics`.
-- [x] Убрана фоновая нагрузка в простое: `_inputTimer` (16 мс) работает только во время активного drag/resize/capture Fence; `WM_INPUT` hover-проверка коалесцируется до ~60 Гц с O(1) проверкой окон и нулевыми аллокациями в `ScheduleHoverDeadline`; `RemoteListViewBuffer` переиспользуется на время жизни `Session` вместо `OpenProcess`/`VirtualAllocEx` на каждое чтение.
-- [x] Надёжность: `OnSessionEnding` синхронно восстанавливает скрытые атрибутом `Hidden` и (в пределах короткого таймаута) припаркованные значки; устранена утечка подписки `Texts.LanguageChanged` в `MainWindowViewModel`; состояния `DesktopIntegrationService` и `DesktopIconCoordinator` приведены к явным enum (`PresentationPhase`, `CoordinatorState`), критичные `async void` заменены на отслеживаемые `Task`.
+- [x] Снижена фоновая нагрузка в простое. `_inputTimer` (16 мс) работает только во время активного drag/resize/capture Fence; `WM_INPUT` hover-проверка коалесцируется до ~60 Гц с O(1) проверкой окон и нулевыми аллокациями в `ScheduleHoverDeadline`; `RemoteListViewBuffer` переиспользуется на время жизни `Session` вместо `OpenProcess`/`VirtualAllocEx` на каждое чтение.
+- [x] Надёжность: `OnSessionEnding` пытается восстановить скрытые атрибутом `Hidden` и (в пределах короткого таймаута) припаркованные значки; устранена утечка подписки `Texts.LanguageChanged` в `MainWindowViewModel`; состояния `DesktopIntegrationService` и `DesktopIconCoordinator` приведены к явным enum (`PresentationPhase`, `CoordinatorState`), критичные `async void` заменены на отслеживаемые `Task`.
 - [x] При Reveal ожидание инвентаризации проходит с включённым redraw. Бюджет 1,2 с и 8 попыток не прерывает отдельный COM-вызов. Проверить на стенде задержки появления значков, rebind и восстановление сетки после kill.
-- [ ] Debug-сборка (заблокирована работающим процессом `DesktopOrganizer.App` в `bin/Debug`) и физическая проверка нового билда на реальном рабочем столе.
+- Для устранения конфликта с работающей копией сборки перенесены в отдельный artifacts path.
 
 ## Нативная интеграция Explorer уровня Stardock Fences (`DesktopOrganizer.ShellHook.dll`)
 
-- [x] Нативная C++ Win32 DLL `src/DesktopOrganizer.ShellHook/DesktopOrganizer.ShellHook.dll` (UCRT64 `g++`, без внешних зависимостей и без .NET CLR в `explorer.exe`). Однократный bootstrap через `WH_CALLWNDPROC` → `SetWindowSubclass` на `SHELLDLL_DefView`/`SysListView32` → немедленный unhook и условная выгрузка (`FreeLibraryAndExitThread`). При закрытии или потере хоста требуется снять оба subclass и подтвердить возврат UI-потока после крайнего callback. При неопределённости отключённая DLL остаётся до конца процесса.
-- [x] Shared-memory мост (`ShellHookBridge.cs`, v2, 10880 байт, три слота, один владелец рабочего стола на сеанс Windows, ABI проверен `static_assert` и тестами): мгновенное скрытие в `NM_CUSTOMDRAW` (`CDRF_SKIPDEFAULT`) без 650 мс `FileAttributes.Hidden` и без вспышек при drop, попиксельная обрезка иконок (`IntersectClipRect` + `RestoreDC`) при анимации и прокрутке.
+- [x] Нативная C++ Win32 DLL `DesktopOrganizer.ShellHook.dll` (UCRT64 `g++` или MSVC x64, системные библиотеки Windows и UCRT, без загрузки .NET CLR в `explorer.exe`). Однократный bootstrap через `WH_CALLWNDPROC` → `SetWindowSubclass` на `SHELLDLL_DefView`/`SysListView32` → немедленный unhook и условная выгрузка (`FreeLibraryAndExitThread`). При закрытии или потере хоста требуется снять оба subclass и подтвердить возврат UI-потока после крайнего callback. При неопределённости отключённая DLL остаётся до конца процесса.
+- [x] Shared-memory мост (`ShellHookBridge.cs`, v2, 10880 байт, три слота, один владелец рабочего стола на сеанс Windows, ABI проверен `static_assert` и тестами): мгновенное скрытие в `NM_CUSTOMDRAW` (`CDRF_SKIPDEFAULT`) без установки `FileAttributes.Hidden` при активной обрезке, попиксельная обрезка иконок (`IntersectClipRect` + `RestoreDC`) при анимации и прокрутке.
 - [x] Журнал парковки v2. Подготовка до перемещения, проверка после возврата, сохранение неопределённых записей. Сбой после фиксации состава не откатывает значки.
 - [x] Прокрутка колёсиком мыши внутри Fence (`FenceScrollGeometry`, `WM_MOUSEWHEEL` с сохранением `Ctrl+Wheel` зума) и индикатор полосы прокрутки.
 - [x] Quick-Hide по двойному клику по пустому рабочему столу (`WM_LBUTTONDBLCLK` → `SetQuickHide`).
 - [x] Контекстное меню заголовка Fence по ПКМ (Свернуть/Развернуть, Настроить, Создать новую, Удалить) с локализацией RU/EN.
 - [x] Сглаженные скруглённые углы (anti-aliased SDF rounded rect + `CreateRoundRectRgn`) в `NativeFenceSurface` и `FenceBitmapRenderer`.
 - [x] Release: 0 ошибок/предупреждений, 395 тестов (включая сквозной нативный тест `DesktopOrganizer.ShellHook.dll` на реальном `SysListView32`).
-- [ ] Физическая проверка на реальном интерактивном рабочем столе Windows 11: скролл, анимация с обрезкой, Quick-Hide двойным кликом, ПКМ по заголовку и чистая выгрузка DLL при выходе.
+- _План этапа._ Физическая проверка на реальном интерактивном рабочем столе Windows 11: скролл, анимация с обрезкой, Quick-Hide двойным кликом, ПКМ по заголовку и чистая выгрузка DLL при выходе.
+
+</details>

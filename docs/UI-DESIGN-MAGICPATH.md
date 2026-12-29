@@ -1,5 +1,9 @@
 # DesktopOrganizer — Lavender HUD: WPF implementation
 
+> **Архив / Archive** · [Текущая версия / Current guide](../README.md#modes)
+>
+> Lavender HUD has been retired. The current UI uses Neutral Graphite Dark and Neutral Light. Historical mockups are not runtime assets.
+
 Согласованный пользователем MagicPath Lavender HUD перенесён в WPF.
 Точка возврата до UI: `pre-ui-redesign-stable`, commit `e494aa8`.
 

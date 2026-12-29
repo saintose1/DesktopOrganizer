@@ -1,5 +1,9 @@
 # Explorer gestures: проверка по реальному видео
 
+> **Архив / Archive** · [Текущая версия / Current guide](../README.md#modes)
+>
+> Наблюдения относятся к исходному видео и прежнему обработчику ввода. Проверяйте новые правила на ВМ.
+
 3 октября 2026. Только marquee composition, целый selected group и post-drop flash.
 **Milestone ещё не закрыт:** physical acceptance A–D пока не получен.
 

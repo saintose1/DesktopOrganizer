@@ -1,5 +1,9 @@
 # DesktopOrganizer — Forest UI (0.4.0)
 
+> **Архив / Archive** · [Текущая версия / Current guide](../README.md#modes)
+>
+> Оформление Forest снято с использования. Теперь применяются Neutral Graphite Dark, Neutral Light и [новые значки](../src/DesktopOrganizer.App/Assets/Branding/README.md). Старые пути генерации ниже относятся к этому этапу.
+
 Интерфейс главного окна заменён с Lavender HUD на «Лесной»: тёмный мох и шалфей,
 светлая тема на тёплой бумаге, заголовки с засечками, острые углы, линии 1 px.
 Без свечения, градиентов на поверхностях и стеклянных карточек. Старое описание Lavender HUD:

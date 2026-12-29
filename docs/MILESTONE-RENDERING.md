@@ -1,5 +1,9 @@
 # Визуальная стабильность Fence / Explorer icons
 
+> **Архив / Archive** · [Текущая версия / Current guide](../README.md#modes)
+>
+> Прежний color key для ListView больше не используется. Поверхности DesktopOrganizer отделены от представления значков.
+
 Проверка 2 октября 2026 года: Windows x64, SDK 10.0.401, реальный Explorer,
 2560 × 1600, DPI 150%. Новые пользовательские возможности не добавлялись.
 Core Fence, формат fences.json и Shell identities сохранены.

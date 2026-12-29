@@ -1,5 +1,9 @@
 # Invisible desktop after process termination — 17 October 2026
 
+> **Архив / Archive** · [Текущая версия / Current guide](../README.md#modes)
+>
+> [Current recovery instructions / Актуальное восстановление](RECOVERY.md). The incident below is historical. Check positions, visibility and actual mouse input separately. The current diagnostic recovery path uses a journal-only layer, restores the view and attempts offscreen return. It does not attach ShellHook.
+
 The user reported that all desktop icons and desktop mouse interaction disappeared
 after closing DesktopOrganizer. The process was already absent. The last application
 log contained OutOfMemoryException, followed by a successful inventory read; there

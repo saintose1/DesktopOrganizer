@@ -5,13 +5,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        If desktop icons stay hidden after a crash, run `DesktopOrganizer.App.exe --RestoreHidden=true` first.
-        Если значки остались скрытыми после сбоя, сначала запустите `DesktopOrganizer.App.exe --RestoreHidden=true`.
+        Exit via the tray and follow RECOVERY.md in the application folder. --RestoreHidden only handles file attributes.
+        Выйдите через трей и откройте RECOVERY.md в папке приложения. --RestoreHidden восстанавливает только атрибуты файлов.
   - type: input
     id: version
     attributes:
       label: Version / Версия
-      placeholder: "0.2.0"
+      placeholder: "0.7.0 / native or fallback"
     validations:
       required: true
   - type: input
@@ -29,5 +29,5 @@ body:
     id: log
     attributes:
       label: Log excerpt / Фрагмент лога
-      description: "%LOCALAPPDATA%\\DesktopOrganizer\\Logs — paste the lines around the problem. Check them for anything private before posting."
+      description: "Public issue. Remove paths and names. Do not attach profiles, position snapshots or recovery journals. / Публичное сообщение. Уберите пути и имена. Не прикладывайте профиль, снимки позиций и журналы восстановления."
       render: text

@@ -63,6 +63,11 @@ hidden-icons.json.*
 shared-shortcut-backups/
 desktop-presentation.json
 desktop-presentation.json.*
+shell-view.json
+shell-view.json.*
 appsettings.local.json
 appsettings.*.local.json
 launchSettings.json
+
+# Local captures only. Reviewed product assets remain explicit.
+/media-local/

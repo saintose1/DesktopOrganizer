@@ -1,5 +1,9 @@
 # Explorer selection rectangle: input fix
 
+> **Архив / Archive** · [Текущая версия / Current guide](../README.md#modes)
+>
+> Current input filtering also covers paired mouse messages and keyboard selection. Repeat marquee and keyboard tests with the active mode recorded.
+
 2 октября 2026 года. Scope: только штатный mouse input; rendering, assignment,
 Core Fence, JSON и desktop icon positioning не изменены.
 

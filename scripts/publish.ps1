@@ -42,18 +42,35 @@ try {
         $file = Get-Item -LiteralPath (Join-Path $out $binary)
         if ($Signer) { & "$PSScriptRoot\Sign-Release.ps1" $file.FullName $Signer }
     }
+    $branding = Join-Path $root 'src/DesktopOrganizer.App/Assets/Branding'
+    $icon = Join-Path $branding 'application.ico'
+    foreach ($image in 'DesktopOrganizer.App.exe','DesktopOrganizer.App.dll') {
+        & "$PSScriptRoot\Test-Branding.ps1" -Image (Join-Path $out $image) -Icon $icon
+    }
+    $tray = 'Assets/Branding/tray.ico'
+    if ((Get-FileHash (Join-Path $out $tray)).Hash -ne (Get-FileHash (Join-Path $branding 'tray.ico')).Hash) {
+        throw 'Unexpected tray icon.'
+    }
+    Copy-Item -LiteralPath 'LICENSE','docs/RECOVERY.md' -Destination $out
     $zip = Join-Path $stage.FullName "DesktopOrganizer-$Version-win-x64.zip"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($out, $zip)
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
-        foreach ($name in ($required + $dll + 'Assets/Branding/tray.ico')) {
-            $entries = @($archive.Entries | Where-Object { $_.FullName.Replace('\','/') -eq $name })
-            if ($entries.Count -ne 1) { throw "Missing or duplicate packaged file $name" }
-            $stream = $entries[0].Open()
+        $expected = $required + $dll + $tray + @('LICENSE','RECOVERY.md','DesktopOrganizer.App.deps.json',
+            'DesktopOrganizer.App.runtimeconfig.json','coreclr.dll','PresentationFramework.dll')
+        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName.Replace('\','/')
+            if (!$names.Add($name) -or ($name -notin $expected -and $name -ne 'createdump.exe' -and
+                $name -notmatch '^(?:[\w-]+/)?[\w.+-]+\.dll$')) { throw "Unexpected or duplicate entry $name" }
+            $stream = $entry.Open()
             try { $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
             finally { $stream.Dispose() }
             if ($actual -ne (Get-FileHash -LiteralPath (Join-Path $out $name)).Hash) { throw "Invalid packaged file $name" }
+        }
+        foreach ($name in $expected) {
+            if (!$names.Contains($name)) { throw "Missing packaged file $name" }
         }
     } finally { $archive.Dispose() }
     $files = @($zip)
@@ -66,6 +83,7 @@ try {
         if ($LASTEXITCODE) { throw "Installer build failed." }
         $setup = Join-Path $stage.FullName "DesktopOrganizer-$Version-setup.exe"
         if ($Signer) { & "$PSScriptRoot\Sign-Release.ps1" $setup $Signer }
+        & "$PSScriptRoot\Test-Branding.ps1" -Image $setup -Icon $icon
         $files += $setup
     } elseif ($RequireInstaller) { throw "Inno Setup 6 required." }
     else { Write-Host "Inno Setup 6 unavailable, portable only." }
@@ -80,7 +98,7 @@ try {
         hook = $hash; dependencies = (Get-FileHash (Join-Path $out 'DesktopOrganizer.App.deps.json')).Hash
         packages = @((Get-Content -Raw (Join-Path $out 'DesktopOrganizer.App.deps.json') | ConvertFrom-Json).libraries.PSObject.Properties.Name | Sort-Object)
         installerCompiler = if ($Iscc) { (Get-FileHash $Iscc).Hash } else { $null }
-        dirty = [bool](git diff --name-only HEAD -- src scripts installer Directory.Build.props global.json)
+        dirty = [bool](git diff --name-only HEAD -- src scripts installer Directory.Build.props global.json LICENSE docs/RECOVERY.md)
         files = @($files | ForEach-Object { @{ name = (Split-Path -Leaf $_); sha256 = (Get-FileHash $_).Hash } })
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $provenance -Encoding UTF8
     foreach ($file in ($files + $provenance)) {
