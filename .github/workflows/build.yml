@@ -7,67 +7,147 @@ on:
   pull_request:
 
 permissions:
-  contents: write # attach release assets on version tags
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_INSTALL_DIR: ${{ github.workspace }}\.tools\dotnet
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [cl.exe, g++.exe]
+        configuration: [Debug, Release]
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          global-json-file: global.json
-
-      - uses: ilammy/msvc-dev-cmd@v1
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.401'
+      - name: Validate source version and SDK
+        run: |
+          $v = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
+          if ($v -cnotmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw 'Unexpected version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$v") { throw 'Tag/version mismatch' }
+          if ((dotnet --version) -ne '10.0.401') { throw 'SDK drift' }
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        if: matrix.compiler == 'cl.exe'
         with:
           arch: x64
-
-      - name: Build native ShellHook DLL
-        shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File src/DesktopOrganizer.ShellHook/build.ps1
-
-      - name: Restore
-        run: dotnet restore DesktopOrganizer.sln
-
-      - name: Build (warnings are errors)
-        run: dotnet build DesktopOrganizer.sln -c Release --no-restore
-
-      - name: Unit tests
-        run: dotnet test DesktopOrganizer.sln -c Release --no-build
-
-      - name: Version
-        id: version
-        shell: pwsh
-        run: |
-          $v = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version }
-          "value=$v" >> $env:GITHUB_OUTPUT
-
-      - name: Publish self-contained win-x64
-        run: dotnet publish src/DesktopOrganizer.App/DesktopOrganizer.App.csproj -c Release -r win-x64 --self-contained true -p:Version=${{ steps.version.outputs.value }} -p:DebugType=none -o artifacts/publish/DesktopOrganizer
-
-      - name: Portable zip
-        shell: pwsh
-        run: Compress-Archive -Path artifacts/publish/DesktopOrganizer/* -DestinationPath artifacts/DesktopOrganizer-${{ steps.version.outputs.value }}-win-x64.zip
-
-      - name: Installer
-        shell: pwsh
-        run: |
-          choco install innosetup --no-progress -y
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.version.outputs.value }}" "/DSourceDir=$PWD\artifacts\publish\DesktopOrganizer" "/O$PWD\artifacts" installer\DesktopOrganizer.iss
-
-      - uses: actions/upload-artifact@v4
+          toolset: '14.44'
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
+        if: matrix.compiler == 'g++.exe'
+        id: ucrt
         with:
-          name: DesktopOrganizer-${{ steps.version.outputs.value }}
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - if: matrix.compiler == 'g++.exe'
+        run: |
+          $bin = Join-Path '${{ steps.ucrt.outputs.msys2-location }}' 'ucrt64\bin'
+          if ((& "$bin\g++.exe" -dumpfullversion) -ne '16.1.0') { throw 'Review UCRT64 version before updating the pin' }
+          $bin >> $env:GITHUB_PATH
+      - name: Clean build and tests
+        env:
+          CONFIG: ${{ matrix.configuration }}
+          TOOL: ${{ matrix.compiler }}
+        run: |
+          dotnet build DesktopOrganizer.sln --artifacts-path ./artifacts/astra -c $env:CONFIG -warnaserror -p:ShellHookCompiler=$env:TOOL
+          if ($LASTEXITCODE) { exit 1 }
+          dotnet test DesktopOrganizer.sln --artifacts-path ./artifacts/astra -c $env:CONFIG --no-build
+          if ($LASTEXITCODE) { exit 1 }
+          $dll = "artifacts/astra/bin/DesktopOrganizer.App/$($env:CONFIG.ToLowerInvariant())/DesktopOrganizer.ShellHook.dll"
+          ./scripts/Test-NativeFailures.ps1 -Dll $dll -Tool $env:TOOL
+      - name: Check portable and installer
+        if: matrix.configuration == 'Release'
+        run: |
+          $iscc = ./scripts/Get-InnoCompiler.ps1
+          ./scripts/publish.ps1 -Compiler '${{ matrix.compiler }}' -RequireInstaller -Iscc $iscc
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: matrix.configuration == 'Release'
+        with:
+          name: unsigned-${{ matrix.compiler }}
+          if-no-files-found: error
           path: |
             artifacts/*.zip
             artifacts/*-setup.exe
+            artifacts/*-provenance.json
 
-      - name: GitHub release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+  sign:
+    needs: build
+    if: github.ref_type == 'tag' && github.ref_protected
+    environment: release
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          files: |
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.401'
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+          toolset: '14.44'
+      - name: Prepare verified installer compiler
+        run: |
+          "ISCC=$(./scripts/Get-InnoCompiler.ps1)" >> $env:GITHUB_ENV
+      - name: Sign release binaries
+        env:
+          SIGNING_PFX: ${{ secrets.SIGNING_PFX }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          EXPECTED_SIGNER: ${{ vars.RELEASE_THUMBPRINT }}
+        run: |
+          if (!$env:SIGNING_PFX -or !$env:SIGNING_PASSWORD -or $env:EXPECTED_SIGNER -notmatch '^[a-f0-9]{40}$') { throw 'Signing is required' }
+          $pfx = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString() + '.pfx')
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX))
+            $password = ConvertTo-SecureString $env:SIGNING_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My
+            if ($cert.Thumbprint -ne $env:EXPECTED_SIGNER) { throw 'Unexpected signing certificate' }
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+            $env:SIGNING_PFX = $env:SIGNING_PASSWORD = $null
+          }
+          try {
+            ./scripts/publish.ps1 -Compiler cl.exe -Iscc $env:ISCC -RequireInstaller -Signer $cert.Thumbprint
+          } finally {
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: signed-release
+          if-no-files-found: error
+          path: |
             artifacts/*.zip
             artifacts/*-setup.exe
-          generate_release_notes: true
+            artifacts/*-provenance.json
+
+  release:
+    needs: sign
+    if: github.ref_type == 'tag' && github.ref_protected
+    permissions:
+      contents: write
+    runs-on: windows-2025
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: signed-release
+          path: signed
+      - name: Publish only verified outputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $manifest = Get-Item "signed/DesktopOrganizer-$($env:GITHUB_REF_NAME.Substring(1))-provenance.json"
+          $info = Get-Content -Raw $manifest | ConvertFrom-Json
+          if ($info.revision -ne $env:GITHUB_SHA -or !$info.signer -or $info.files.Count -ne 2) { throw 'Invalid provenance' }
+          $files = foreach ($file in $info.files) {
+            if ($file.name -notmatch '^DesktopOrganizer-\d+\.\d+\.\d+-(win-x64\.zip|setup\.exe)$') { throw 'Unexpected output' }
+            $path = Join-Path signed $file.name
+            if ((Get-FileHash $path).Hash -ne $file.sha256) { throw 'Unexpected asset digest' }
+            $path
+          }
+          gh release create $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --verify-tag --generate-notes $manifest.FullName @files

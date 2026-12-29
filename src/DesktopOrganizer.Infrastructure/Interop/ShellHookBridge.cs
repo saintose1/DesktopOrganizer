@@ -112,8 +112,25 @@ public sealed unsafe class ShellHookBridge : IDisposable
     public ShellHookBridge(ILogger<ShellHookBridge> logger, string? dllPath = null)
     {
         _logger = logger;
-        _dllPath = dllPath ?? Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.ShellHook.dll");
+        _dllPath = Path.GetFullPath(dllPath ?? Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.ShellHook.dll"));
         _proc = OnMessage;
+    }
+
+    internal static FileStream OpenVerified(string path)
+    {
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            using var resource = typeof(ShellHookBridge).Assembly.GetManifestResourceStream("DesktopOrganizer.ShellHook.sha256")
+                ?? throw new InvalidDataException("Missing native digest.");
+            using var reader = new StreamReader(resource);
+            var expected = reader.ReadToEnd().Trim();
+            if (RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+                !string.Equals(expected, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)), StringComparison.Ordinal))
+                throw new InvalidDataException("ShellHook does not match this build.");
+            return stream;
+        }
+        catch { stream.Dispose(); throw; }
     }
 
     public bool TryAttach(DesktopHandles handles)
@@ -129,12 +146,13 @@ public sealed unsafe class ShellHookBridge : IDisposable
 
         if (!File.Exists(_dllPath))
         {
-            _logger.LogInformation("Native ShellHook DLL not found at {Path}; falling back to out-of-process mode", _dllPath);
+            _logger.LogInformation("Native ShellHook missing. Using fallback");
             return false;
         }
 
         try
         {
+            using var verified = OpenVerified(_dllPath);
             DetachConfirmed = false;
             if (_shm is not null)
             {
@@ -157,7 +175,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
 
             if (_module == 0)
             {
-                var module = NativeLibrary.Load(_dllPath);
+                var module = NativeLibrary.Load(_dllPath, typeof(ShellHookBridge).Assembly, DllImportSearchPath.System32);
                 try
                 {
                     var attach = NativeLibrary.GetExport(module, "DO_AttachV2");

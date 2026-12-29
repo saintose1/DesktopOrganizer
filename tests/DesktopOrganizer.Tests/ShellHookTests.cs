@@ -111,6 +111,18 @@ public sealed class ShellHookTests
     }
 
     [Fact]
+    public void MissingAndStaleHookFailBeforeLoading()
+    {
+        using var root = new TestDirectory();
+        var copy = Path.Combine(root.DirectoryPath, "DesktopOrganizer.ShellHook.dll");
+        Assert.Throws<FileNotFoundException>(() => ShellHookBridge.OpenVerified(copy));
+        File.Copy(Path.Combine(AppContext.BaseDirectory, Path.GetFileName(copy)), copy);
+        using (var verified = ShellHookBridge.OpenVerified(copy)) Assert.True(verified.Length > 0);
+        File.AppendAllText(copy, "stale");
+        Assert.Throws<InvalidDataException>(() => ShellHookBridge.OpenVerified(copy));
+    }
+
+    [Fact]
     public async Task NativeShellHookDllAttachesFiltersCustomDrawHitTestWheelAndDoubleClickOnRealListView()
     {
         var dllPath = Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.ShellHook.dll");

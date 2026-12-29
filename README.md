@@ -30,8 +30,7 @@ The interface is available in English and Russian (Settings → Language).
 - **Recovery** — when the native hook is unavailable, the fallback may hide eligible local items.
   Exit via the tray first. After a crash run `DesktopOrganizer.App.exe --RestoreHidden=true`.
   Unverified legacy entries require individual consent. Quiet recovery preserves unresolved records and exits with code 1.
-- **Build:** `dotnet build DesktopOrganizer.sln` and `dotnet test` (.NET 10 SDK);
-  `scripts/publish.ps1` makes the portable zip and, with Inno Setup 6, the installer.
+- **Build** with the .NET 10 SDK and MSYS2 UCRT64 g++ or an MSVC x64 developer prompt. Both `dotnet build DesktopOrganizer.sln` and `dotnet test DesktopOrganizer.sln` build and verify the native DLL. Use `scripts/publish.ps1 -Compiler g++.exe` or `-Compiler cl.exe` to package it.
 
 Windows-приложение для организации настоящих значков рабочего стола в группы **Fences**.
 Группы отображаются непосредственно на desktop Explorer, сохраняются между запусками
@@ -94,6 +93,7 @@ Windows-приложение для организации настоящих з
 - .NET 10 Desktop Runtime для запуска готовой framework-dependent сборки.
 - При первом восстановлении зависимостей нужен доступ к NuGet.
 - В меню desktop **Вид → Упорядочить значки автоматически** должно быть выключено.
+- Для сборки DLL нужен MSYS2 UCRT64 g++ или MSVC в x64 Developer PowerShell. Задайте `-p:ShellHookCompiler=g++.exe` или `-p:ShellHookCompiler=cl.exe`. Без параметра приоритет у доступного cl.exe. Для автономной сборки DLL используйте `./src/DesktopOrganizer.ShellHook/build.ps1 -Compiler g++.exe`.
 
 ## Сборка и тесты
 
@@ -105,7 +105,10 @@ dotnet build DesktopOrganizer.sln -c Debug --no-restore
 dotnet build DesktopOrganizer.sln -c Release --no-restore
 dotnet test DesktopOrganizer.sln -c Debug --no-build
 dotnet test DesktopOrganizer.sln -c Release --no-build
+./scripts/publish.ps1 -Compiler g++.exe
 ```
+
+MSBuild каждый раз собирает ShellHook в отдельном каталоге obj. Хеш DLL встроен в Infrastructure и проверяется до загрузки. Локальный publish проверяет PE, импорты, экспорты и ZIP. Ключ `-RequireInstaller` требует Inno Setup 6, путь можно указать через `-Iscc`. Публичный выпуск требует защищённого тега `v<Version>`, environment `release`, секретов `SIGNING_PFX` (base64) и `SIGNING_PASSWORD`, переменной `RELEASE_THUMBPRINT`. Без них подписанный выпуск не создаётся. В provenance указаны ревизия, инструменты и хеши.
 
 Для `v0.1.0` проверены обе конфигурации: **0 ошибок/предупреждений,
 303 теста проходят в каждой**. Unit tests не заменяют проверку настоящих mouse/OLE

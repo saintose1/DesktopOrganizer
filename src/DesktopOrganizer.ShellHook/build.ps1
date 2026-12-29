@@ -1,43 +1,49 @@
 param(
     [string]$OutputDir = "$PSScriptRoot\bin",
-    [string]$Compiler = ""
+    [string]$Compiler = "",
+    [string]$Signer = ""
 )
 $ErrorActionPreference = "Stop"
+if (!$Compiler) {
+    if (Get-Command cl.exe -ErrorAction SilentlyContinue) { $Compiler = 'cl.exe' }
+    elseif (Test-Path 'C:\msys64\ucrt64\bin\g++.exe') { $Compiler = 'C:\msys64\ucrt64\bin\g++.exe' }
+    else { $Compiler = 'g++.exe' }
+}
+$exe = (Get-Command $Compiler -CommandType Application | Select-Object -First 1).Source
+$tool = [IO.Path]::GetFileName($exe)
+if ($tool -notin 'cl.exe','g++.exe') { throw 'Expected MSVC cl.exe or UCRT64 g++.exe.' }
+$src = Join-Path $PSScriptRoot 'ShellHook.cpp'
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
-$outDll = Join-Path $OutputDir "DesktopOrganizer.ShellHook.dll"
-$src = Join-Path $PSScriptRoot "ShellHook.cpp"
-
-if (-not $Compiler) {
-    foreach ($candidate in @("C:\msys64\ucrt64\bin\g++.exe", "C:\msys64\mingw64\bin\g++.exe")) {
-        if (Test-Path $candidate) { $Compiler = $candidate; break }
+$oldPath = $env:PATH
+Push-Location -LiteralPath $OutputDir
+try {
+    $env:PATH = (Split-Path -Parent $exe) + ';' + $oldPath
+    $id = [Guid]::NewGuid().ToString('N')
+    $dll = "DesktopOrganizer.ShellHook.dll"
+    $final = Join-Path $PWD $dll
+    $stage = New-Item -ItemType Directory -Path $id
+    Push-Location -LiteralPath $stage.FullName
+    try {
+        if ($tool -eq 'cl.exe') {
+            & $exe /nologo /O2 /LD /MT /GS /guard:cf /GR- /DUNICODE /D_UNICODE /W4 /WX /utf-8 /std:c++17 "/Fo$id.obj" "/Fe$dll" $src user32.lib gdi32.lib comctl32.lib kernel32.lib /link /MACHINE:X64 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /Brepro "/IMPLIB:$id.lib"
+        } else {
+            & $exe -std=c++17 -shared -O2 -s -Wall -Wextra -Werror -fno-exceptions -fno-rtti -DUNICODE -D_UNICODE -static -fstack-protector-strong "-Wl,--kill-at,--dynamicbase,--high-entropy-va,--nxcompat,--no-insert-timestamp" $src -o $dll -luser32 -lgdi32 -lcomctl32 -lkernel32
+        }
+        if ($LASTEXITCODE) { throw "ShellHook $tool compilation failed." }
+        $item = Get-Item -LiteralPath $dll
+        if ($Signer) { & "$PSScriptRoot\..\..\scripts\Sign-Release.ps1" $item.FullName $Signer }
+        $hash = & "$PSScriptRoot\..\..\scripts\Test-ShellHook.ps1" -Path $item.FullName -Tool $tool -Signer $Signer
+        Move-Item -LiteralPath $item.FullName -Destination $final -Force
+        [IO.File]::WriteAllText("$final.sha256", $hash)
+        Write-Host "Built win-x64 ShellHook ($exe, $hash)"
+    } finally {
+        foreach ($file in $dll,"$id.obj","$id.lib","$id.exp") {
+            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+        }
+        Pop-Location
+        if (!(Get-ChildItem -LiteralPath $stage.FullName -Force)) { Remove-Item -LiteralPath $stage.FullName }
     }
-    if (-not $Compiler) {
-        $cl = Get-Command cl.exe -ErrorAction SilentlyContinue
-        if ($cl) { $Compiler = $cl.Source }
-    }
-    if (-not $Compiler) {
-        $gpp = Get-Command g++ -ErrorAction SilentlyContinue
-        if ($gpp) { $Compiler = $gpp.Source }
-    }
+} finally {
+    $env:PATH = $oldPath
+    Pop-Location
 }
-
-if (-not $Compiler) {
-    throw "No C++ compiler found (expected MSVC cl.exe or MSYS2/MinGW g++.exe)."
-}
-
-if ([System.IO.Path]::GetFileName($Compiler).Equals("cl.exe", [System.StringComparison]::OrdinalIgnoreCase)) {
-    $obj = Join-Path $OutputDir "ShellHook.obj"
-    $lib = Join-Path $OutputDir "DesktopOrganizer.ShellHook.lib"
-    $exp = Join-Path $OutputDir "DesktopOrganizer.ShellHook.exp"
-    & $Compiler /nologo /O2 /LD /MT /GR- /DUNICODE /D_UNICODE /W4 /WX `
-        "/Fo:$obj" "/Fe:$outDll" $src user32.lib gdi32.lib comctl32.lib kernel32.lib `
-        /link "/IMPLIB:$lib"
-    if ($LASTEXITCODE -ne 0) { throw "Failed to compile DesktopOrganizer.ShellHook.dll with MSVC" }
-    Remove-Item -Force -ErrorAction SilentlyContinue $obj, $lib, $exp
-} else {
-    & $Compiler -shared -O2 -s -Wall -Wextra -Werror -fno-exceptions -fno-rtti -DUNICODE -D_UNICODE `
-        -static-libgcc "-Wl,--kill-at" `
-        $src -o $outDll -luser32 -lgdi32 -lcomctl32 -lkernel32
-    if ($LASTEXITCODE -ne 0) { throw "Failed to compile DesktopOrganizer.ShellHook.dll with g++" }
-}
-Write-Host "Built $outDll ($((Get-Item $outDll).Length) bytes)"

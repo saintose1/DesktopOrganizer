@@ -14,7 +14,26 @@
     <PackageReference Include="Serilog.Extensions.Hosting" Version="10.0.0" />
     <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
   </ItemGroup>
-  <ItemGroup Condition="Exists('../DesktopOrganizer.ShellHook/bin/DesktopOrganizer.ShellHook.dll')">
-    <Content Include="../DesktopOrganizer.ShellHook/bin/DesktopOrganizer.ShellHook.dll" Link="DesktopOrganizer.ShellHook.dll" CopyToOutputDirectory="PreserveNewest" />
+  <PropertyGroup>
+    <ShellHookCompiler Condition="'$(ShellHookCompiler)' == ''">auto</ShellHookCompiler>
+    <HookDir>$(BaseIntermediateOutputPath)native\$(Configuration)\$(TargetFramework)\win-x64\</HookDir>
+    <HookFile>$(HookDir)DesktopOrganizer.ShellHook.dll</HookFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(HookFile)" Link="DesktopOrganizer.ShellHook.dll" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
+    <EmbeddedResource Include="$(HookFile).sha256" LogicalName="DesktopOrganizer.ShellHook.sha256" />
   </ItemGroup>
+  <Target Name="BuildShellHook" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != 'win-x64'" Text="ShellHook supports win-x64 only." />
+    <Error Condition="'$(ShellHookCompiler)' != 'auto' and '$(ShellHookCompiler)' != 'cl.exe' and '$(ShellHookCompiler)' != 'g++.exe'" Text="Invalid ShellHookCompiler." />
+    <Error Condition="'$(ReleaseSigner)' != '' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(ReleaseSigner)', '^[a-fA-F0-9]{40}$'))" Text="Invalid signing thumbprint." />
+    <PropertyGroup>
+      <HookArgs Condition="'$(ShellHookCompiler)' != 'auto'">-Compiler $(ShellHookCompiler)</HookArgs>
+      <HookArgs Condition="'$(ReleaseSigner)' != ''">$(HookArgs) -Signer $(ReleaseSigner)</HookArgs>
+    </PropertyGroup>
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\DesktopOrganizer.ShellHook\build.ps1&quot; -OutputDir &quot;$(HookDir).&quot; $(HookArgs)" />
+    <ItemGroup>
+      <FileWrites Include="$(HookFile);$(HookFile).sha256" />
+    </ItemGroup>
+  </Target>
 </Project>
