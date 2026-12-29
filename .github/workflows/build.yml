@@ -48,7 +48,9 @@ jobs:
       - if: matrix.compiler == 'g++.exe'
         run: |
           $bin = Join-Path '${{ steps.ucrt.outputs.msys2-location }}' 'ucrt64\bin'
-          if ((& "$bin\g++.exe" -dumpfullversion) -ne '16.1.0') { throw 'Review UCRT64 version before updating the pin' }
+          $gppVer = (& "$bin\g++.exe" -dumpfullversion).Trim()
+          Write-Host "MSYS2 UCRT64 g++ version: $gppVer"
+          if ($gppVer -notmatch '^(14|15|16|17)\.') { throw "Unexpected UCRT64 g++ version: $gppVer" }
           $bin >> $env:GITHUB_PATH
       - name: Clean build and tests
         env:

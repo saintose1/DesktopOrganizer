@@ -346,7 +346,7 @@ bool NavigatePastHidden(HWND list, WPARAM key) {
     const auto revision = g_publication;
     const int count = static_cast<int>(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0));
     if (!Current(revision) || count <= 0) return true;
-    const int focused = static_cast<int>(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_FOCUSED));
+    const int focused = static_cast<int>(SendMessageW(list, LVM_GETNEXTITEM, static_cast<WPARAM>(-1), LVNI_FOCUSED));
     if (direction && focused < 0) return false;
     int target = focused;
     bool skipped = false;
