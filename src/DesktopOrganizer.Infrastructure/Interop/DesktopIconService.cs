@@ -630,7 +630,8 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!_pidls.TryGetValue(target.StableId, out var pidl)) continue;
                 var point = _coordinates.ToView(target.Position);
-                if (point.X < int.MinValue || point.X > int.MaxValue || point.Y < int.MinValue || point.Y > int.MaxValue) continue;
+                if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || point.X < int.MinValue || point.X > int.MaxValue ||
+                    point.Y < int.MinValue || point.Y > int.MaxValue) throw new InvalidOperationException("Invalid Shell position.");
                 pidls.Add(pidl); positions.Add(new((int)Math.Round(point.X), (int)Math.Round(point.Y)));
             }
             if (pidls.Count == 0) return;

@@ -37,7 +37,7 @@ public sealed class FenceSurfaceLayoutTests
         => Assert.Null(FenceSurfaceLayout.Clip(Fence(2000, 0, 300, 200), new(0, 0, 1920, 1080)));
     [Fact]
     public void HugeModelSizeIsClippedBeforePixelAllocation()
-        => Assert.Equal(new FenceSurfaceLayout(0, 0, 1920, 1080), FenceSurfaceLayout.Clip(Fence(0, 0, double.MaxValue, double.MaxValue), new(0, 0, 1920, 1080)));
+        => Assert.Equal(new FenceSurfaceLayout(0, 0, 1920, 1080), FenceSurfaceLayout.Clip(Fence(0, 0, 8192, 8192), new(0, 0, 1920, 1080)));
     [Fact]
     public void FractionalBoundsCoverVisiblePixels()
         => Assert.Equal(new FenceSurfaceLayout(120, 80, 451, 351), FenceSurfaceLayout.Clip(Fence(120.5, 80.5, 450, 350), new(0, 0, 1920, 1080)));

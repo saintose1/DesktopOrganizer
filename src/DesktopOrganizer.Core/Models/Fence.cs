@@ -40,7 +40,7 @@ public sealed record Fence
         IsSearch = isSearch;
         IsCollapsed = isCollapsed || isSearch;
         Appearance = appearance ?? FenceAppearance.Default;
-        if (icons is not null) Icons = ValidateIcons(icons);
+        if (icons is not null) Icons = ValidateIcons(icons, x, y);
         if (autoSort is not null) AutoSort = ValidateAutoSort(autoSort);
         if (IsSearch && (!Icons.IsEmpty || !AutoSort.IsEmpty)) throw new ArgumentException("A search Fence cannot contain items or rules.");
     }
@@ -48,12 +48,13 @@ public sealed record Fence
     public Fence WithBounds(double x, double y, double width, double height)
     {
         ValidateBounds(x, y, width, height);
+        if (Icons.Any(i => !Representable(x + i.OffsetX) || !Representable(y + i.OffsetY))) throw new ArgumentException("Icon position out of range.");
         return this with { X = x, Y = y, Width = width, Height = height };
     }
     public Fence ToggleCollapsed() => IsSearch ? this : this with { IsCollapsed = !IsCollapsed };
     public Fence WithIcons(IEnumerable<DesktopIconAssignment> icons)
     {
-        var assignments = ValidateIcons(icons);
+        var assignments = ValidateIcons(icons, X, Y);
         if (IsSearch && !assignments.IsEmpty) throw new ArgumentException("A search Fence cannot contain items.", nameof(icons));
         return this with { Icons = assignments };
     }
@@ -72,16 +73,18 @@ public sealed record Fence
         foreach (var pattern in result) Desktop.FenceAutoSort.Validate(pattern);
         return result;
     }
+    public const int CoordinateLimit = 16_777_216;
+    public static bool Representable(double value) => Math.Abs(value) <= CoordinateLimit;
     private static void ValidateBounds(double x, double y, double width, double height)
     {
-        if (!double.IsFinite(x) || !double.IsFinite(y)) throw new ArgumentException(Texts.T("Координаты должны быть конечными числами."));
-        if (!double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0)
+        if (!Representable(x) || !Representable(y) || !Representable(x + width) || !Representable(y + height)) throw new ArgumentException(Texts.T("Координаты должны быть конечными числами."));
+        if (width < 1 || height < 1)
             throw new ArgumentException(Texts.T("Ширина и высота должны быть конечными числами больше нуля."));
     }
-    private static ImmutableArray<DesktopIconAssignment> ValidateIcons(IEnumerable<DesktopIconAssignment> icons)
+    private static ImmutableArray<DesktopIconAssignment> ValidateIcons(IEnumerable<DesktopIconAssignment> icons, double x, double y)
     {
         var result = icons.ToImmutableArray();
-        if (result.Any(i => i is null) || result.Select(i => i.StableId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != result.Length)
+        if (result.Any(i => i is null || !Representable(x + i.OffsetX) || !Representable(y + i.OffsetY)) || result.Select(i => i.StableId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != result.Length)
             throw new ArgumentException(Texts.T("Назначения иконок должны иметь уникальные идентификаторы."));
         return result;
     }

@@ -13,7 +13,7 @@ public sealed record DesktopIconAssignment
             throw new ArgumentException(Texts.T("Недопустимый идентификатор desktop icon."), nameof(stableId));
         if (string.IsNullOrWhiteSpace(displayName) || displayName.Length > 2048)
             throw new ArgumentException(Texts.T("Недопустимое имя desktop icon."), nameof(displayName));
-        if (!double.IsFinite(offsetX) || !double.IsFinite(offsetY)) throw new ArgumentException("Icon offsets must be finite.");
+        if (!Fence.Representable(offsetX) || !Fence.Representable(offsetY)) throw new ArgumentException("Icon offsets must be finite.");
         StableId = stableId; DisplayName = displayName; OffsetX = offsetX; OffsetY = offsetY;
     }
 }

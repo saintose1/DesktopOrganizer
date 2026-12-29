@@ -29,7 +29,7 @@ public readonly record struct FenceSurfaceLayout(int X, int Y, int Width, int He
 {
     public static FenceSurfaceLayout? Clip(Fence fence, DesktopArea area, double scale = 1)
     {
-        if (area.Width <= 0 || area.Height <= 0) return null;
+        if (area.Width <= 0 || area.Height <= 0 || !double.IsFinite(scale) || scale <= 0) return null;
         var left = Math.Max(fence.X, area.X);
         var top = Math.Max(fence.Y, area.Y);
         var right = Math.Min(fence.X + fence.Width, (double)area.X + area.Width);
@@ -37,6 +37,9 @@ public readonly record struct FenceSurfaceLayout(int X, int Y, int Width, int He
         if (right <= left || bottom <= top) return null;
         var x = (int)Math.Floor(left);
         var y = (int)Math.Floor(top);
-        return new(x, y, (int)Math.Ceiling(right) - x, (int)Math.Ceiling(bottom) - y);
+        var width = checked((int)Math.Ceiling(right) - x);
+        var height = checked((int)Math.Ceiling(bottom) - y);
+        if ((long)width * height > 16_777_216) throw new InvalidOperationException("Native bitmap safety limit exceeded.");
+        return new(x, y, width, height);
     }
 }

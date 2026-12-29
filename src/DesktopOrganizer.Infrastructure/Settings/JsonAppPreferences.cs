@@ -1,5 +1,6 @@
 using DesktopOrganizer.Core.Localization;
 using System.Text.Json;
+using DesktopOrganizer.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace DesktopOrganizer.Infrastructure.Settings;
@@ -50,13 +51,15 @@ public sealed class JsonAppPreferences(string directory, ILogger<JsonAppPreferen
     {
         try
         {
-            var result = JsonSerializer.Deserialize<AppPreferences>(File.ReadAllText(_path)) ?? throw new JsonException("Empty preferences document");
+            using var file = File.OpenRead(_path);
+            var result = JsonSerializer.Deserialize<AppPreferences>(ProfileFile.Read(file, ProfileFile.SettingsBytes),
+                ProfileFile.Options) ?? throw new JsonException("Empty preferences document");
             _readFailed = false;
             return result;
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         { _readFailed = false; return new(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidDataException)
         {
             _readFailed = true;
             logger.LogError(error, "Could not read application preferences; original document retained");
@@ -66,22 +69,14 @@ public sealed class JsonAppPreferences(string directory, ILogger<JsonAppPreferen
     public void Save(AppPreferences preferences)
     {
         if (_readFailed) throw new IOException(Texts.T("Настройки недоступны или повреждены. Исходный settings.json сохранён; исправьте файл и откройте настройки снова."));
-        var temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                JsonSerializer.Serialize(stream, preferences);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temporary, _path, overwrite: true);
+            ProfileFile.Write(_path, stream => JsonSerializer.Serialize(stream, preferences), ProfileFile.SettingsBytes, backup: true);
         }
         catch (Exception error)
         {
             logger.LogError(error, "Could not save application preferences");
             throw;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 }

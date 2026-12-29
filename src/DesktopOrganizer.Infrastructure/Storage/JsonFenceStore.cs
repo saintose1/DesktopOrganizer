@@ -8,7 +8,8 @@ namespace DesktopOrganizer.Infrastructure.Storage;
 
 public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore> logger) : IFenceStore
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions JsonOptions = new(ProfileFile.Options) { WriteIndented = true };
+    private bool _blocked;
     public string FilePath { get; } = Path.Combine(Path.GetFullPath(dataDirectory), "fences.json");
 
     public FenceLoadResult Load()
@@ -17,7 +18,7 @@ public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore>
         {
             // Open directly: File.Exists would hide permission and I/O failures.
             using var stream = File.OpenRead(FilePath);
-            var documents = JsonSerializer.Deserialize<List<FenceDocument>>(stream, JsonOptions)
+            var documents = JsonSerializer.Deserialize<List<FenceDocument>>(ProfileFile.Read(stream, ProfileFile.DocumentBytes, groups: true), JsonOptions)
                 ?? throw new JsonException(Texts.T("Ожидался массив групп."));
             var fences = documents.Select(document =>
                 (document ?? throw new JsonException(Texts.T("Группа не может быть null."))).ToFence()).ToArray();
@@ -26,18 +27,21 @@ public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore>
             var identities = fences.SelectMany(f => f.Icons).Select(i => i.StableId).ToArray();
             if (identities.Distinct(StringComparer.OrdinalIgnoreCase).Count() != identities.Length)
                 throw new JsonException(Texts.T("Иконка не может принадлежать нескольким группам."));
+            if (identities.Length > ProfileFile.MaxItems) throw new InvalidDataException("Assignment quota exceeded.");
+            _blocked = false;
             logger.LogInformation("Loaded {Count} groups", fences.Length);
             return new FenceLoadResult(fences);
         }
-        catch (FileNotFoundException) { return new FenceLoadResult([]); }
-        catch (DirectoryNotFoundException) { return new FenceLoadResult([]); }
+        catch (FileNotFoundException) { _blocked = false; return new FenceLoadResult([]); }
+        catch (DirectoryNotFoundException) { _blocked = false; return new FenceLoadResult([]); }
         catch (Exception exception) when (exception is JsonException or ArgumentException)
         {
             logger.LogError(exception, "Invalid group data in {FilePath}", FilePath);
             return RecoverCorruptFile();
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            _blocked = true;
             logger.LogError(exception, "Could not read groups from {FilePath}", FilePath);
             return new FenceLoadResult([], Texts.T("Не удалось прочитать группы. Изменения заблокированы, чтобы сохранить исходный файл. Проверьте доступ и перезапустите приложение."), false);
         }
@@ -51,33 +55,18 @@ public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore>
         var identities = fences.SelectMany(f => f.Icons).Select(i => i.StableId).ToArray();
         if (identities.Distinct(StringComparer.OrdinalIgnoreCase).Count() != identities.Length)
             throw new ArgumentException(Texts.T("Иконка не может принадлежать нескольким группам."), nameof(fences));
-        var temporaryPath = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write,
-                       FileShare.None, 4096, FileOptions.WriteThrough))
-            {
-                JsonSerializer.Serialize(stream, fences.Select(FenceDocument.FromFence).ToArray(), JsonOptions);
-                stream.Flush(flushToDisk: true);
-            }
-            // Same volume: the old file is never truncated before the new one is ready.
-            if (File.Exists(FilePath)) File.Replace(temporaryPath, FilePath, null);
-            else File.Move(temporaryPath, FilePath);
+            if (_blocked || fences.Count > ProfileFile.MaxGroups || identities.Length > ProfileFile.MaxItems)
+                throw new InvalidDataException("Profile unavailable or too large.");
+            ProfileFile.Write(FilePath, stream => JsonSerializer.Serialize(stream,
+                fences.Select(FenceDocument.FromFence).ToArray(), JsonOptions), ProfileFile.DocumentBytes, backup: true);
             logger.LogInformation("Saved {Count} groups", fences.Count);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
             logger.LogError(exception, "Could not save groups to {FilePath}", FilePath);
             throw new FenceStorageException(Texts.T("Не удалось сохранить изменения. Предыдущее состояние сохранено. Проверьте доступ к папке и свободное место, затем повторите действие."), exception);
-        }
-        finally
-        {
-            try { File.Delete(temporaryPath); }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                logger.LogWarning(exception, "Could not remove temporary group file {FilePath}", temporaryPath);
-            }
         }
     }
 
@@ -87,11 +76,13 @@ public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore>
         try
         {
             File.Move(FilePath, backupPath);
+            _blocked = false;
             logger.LogWarning("Corrupt group file preserved at {BackupPath}", backupPath);
             return new FenceLoadResult([], Texts.F("Файл групп повреждён. Исходный файл сохранён: {0}. Можно создавать новые группы.", backupPath));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
+            _blocked = true;
             logger.LogError(exception, "Could not preserve corrupt group file");
             return new FenceLoadResult([], Texts.T("Файл групп повреждён, и его резервную копию создать не удалось. Изменения заблокированы. Проверьте доступ и перезапустите приложение."), false);
         }

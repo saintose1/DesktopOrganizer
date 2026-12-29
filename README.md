@@ -1,5 +1,7 @@
 # DesktopOrganizer
 
+Для групп и парковки лимит JSON составляет 64 МиБ, для настроек 64 КиБ. Поддерживаются до 4096 групп и 100000 привязок, глубина 16. Координаты и края ограничены ±16777216 пикселями. Рядом с группами и настройками сохраняется предыдущая версия `.previous`. При превышении лимита сохраните исходный файл и проверьте его перед повторным открытием.
+
 [![Build](https://github.com/saintose1/DesktopOrganizer/actions/workflows/build.yml/badge.svg)](https://github.com/saintose1/DesktopOrganizer/actions/workflows/build.yml)
 · MIT License · [Русская версия ниже](#возможности)
 

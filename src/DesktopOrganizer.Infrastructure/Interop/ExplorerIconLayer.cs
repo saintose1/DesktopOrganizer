@@ -100,11 +100,7 @@ internal sealed class ExplorerIconLayer : IDisposable
     private void Save(State state)
     {
         if (_recoveryPath is null) return;
-        Directory.CreateDirectory(Path.GetDirectoryName(_recoveryPath)!);
-        var temporary = _recoveryPath + ".tmp";
-        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-        { JsonSerializer.Serialize(file, state); file.Flush(true); }
-        File.Move(temporary, _recoveryPath, true);
+        Storage.ProfileFile.Write(_recoveryPath, file => JsonSerializer.Serialize(file, state), 4 * 1024 * 1024);
     }
     private void Recover()
     {

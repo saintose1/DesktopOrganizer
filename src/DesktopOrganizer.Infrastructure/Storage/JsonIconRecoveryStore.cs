@@ -16,8 +16,7 @@ public sealed class JsonIconRecoveryStore(string directory, ILogger<JsonIconReco
         try
         {
             using var source = File.OpenRead(_path);
-            if (source.Length > 64 * 1024 * 1024) throw new InvalidDataException("Recovery journal too large.");
-            var root = JsonSerializer.Deserialize<JsonElement>(source, new JsonSerializerOptions { AllowDuplicateProperties = false });
+            var root = JsonSerializer.Deserialize<JsonElement>(ProfileFile.Read(source, ProfileFile.DocumentBytes), ProfileFile.Options);
             if (root.ValueKind == JsonValueKind.Array)
             {
                 ValidateShape(root);
@@ -72,20 +71,11 @@ public sealed class JsonIconRecoveryStore(string directory, ILogger<JsonIconReco
     {
         ValidateJournal(journal);
         _ = Load(); // Also protect callers which did not open the journal themselves.
-        var temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                JsonSerializer.Serialize(file, journal);
-                if (file.Length > 64 * 1024 * 1024) throw new InvalidDataException("Recovery journal too large.");
-                file.Flush(flushToDisk: true);
-            }
-            File.Move(temporary, _path, overwrite: true);
+            ProfileFile.Write(_path, file => JsonSerializer.Serialize(file, journal), ProfileFile.DocumentBytes);
         }
         catch (Exception error) { logger.LogError(error, "Cannot write icon recovery journal; no new icons will be parked"); throw; }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
     private static IReadOnlyList<DesktopIconTarget> Validate(IReadOnlyList<DesktopIconTarget> targets)
     {
