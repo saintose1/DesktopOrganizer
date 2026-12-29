@@ -7,7 +7,26 @@ namespace DesktopOrganizer.Infrastructure.Interop;
 public static class DesktopSession
 {
     // Lifetime is the handle, not thread affinity (diagnostics can resume on a different thread).
-    public static Mutex? TryAcquire() => TryAcquire(@"Local\DesktopOrganizer.Desktop.Owner", @"Local\DesktopOrganizer.ShellHook.v1");
+    internal const string MaintenanceGate = @"Local\DesktopOrganizer.Maintenance";
+    public static Mutex? TryAcquire() => TryAcquire(false);
+    internal static Mutex? TryAcquire(bool maintenance) =>
+        TryAcquire(@"Local\DesktopOrganizer.Desktop.Owner", @"Local\DesktopOrganizer.ShellHook.v1", MaintenanceGate, maintenance);
+
+    internal static Mutex? TryAcquire(string name, string legacyMapping, string gate, bool maintenance)
+    {
+        var lease = TryAcquire(name, legacyMapping);
+        if (lease is null) return null;
+        try
+        {
+            // Check after taking the desktop lease so Setup cannot miss a concurrent startup.
+            var active = Mutex.TryOpenExisting(gate, out var handle);
+            handle?.Dispose();
+            if (active == maintenance) return lease;
+        }
+        catch { lease.Dispose(); throw; }
+        lease.Dispose();
+        return null;
+    }
 
     internal static Mutex? TryAcquire(string name, string legacyMapping)
     {

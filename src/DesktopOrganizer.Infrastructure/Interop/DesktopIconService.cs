@@ -210,12 +210,18 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
         var handles = _discovery.Find() ?? throw new InvalidOperationException("Validated desktop icon ListView unavailable.");
         var leasePath = _concealmentPath is null ? null : Path.Combine(Path.GetDirectoryName(_concealmentPath)!, "shell-view.json");
         using var process = Process.GetProcessById((int)handles.ProcessId);
-        var lease = new ShellViewLease(leasePath, new(handles.ProcessId, process.StartTime.ToUniversalTime().Ticks, handles.DefView, handles.IconList));
+        var started = process.StartTime.ToUniversalTime().Ticks;
+        var lease = new ShellViewLease(leasePath, new(handles.ProcessId, started, handles.DefView, handles.IconList),
+            prior => (prior.Process == handles.ProcessId && prior.Started != started) ||
+                ExplorerIconLayer.TargetGone((nint)prior.List, prior.Process));
         _session = new Session(handles, _logger, () => Interlocked.Increment(ref _positionBatches),
             () => Interlocked.Increment(ref _redrawCompletions), _trace, lease, _discovery);
         _bindingFailures = 0; _rebind = false;
         return _session;
     }
+    internal Task RestoreViewAsync(CancellationToken token) =>
+        _worker.Run(() => { GetSession().RecoverView(); return true; }, token);
+
     internal void StopForLogoff() { _disposed = true; _worker.Stop(); }
     public void Dispose() { if (_disposed) return; _disposed = true; _worker.Dispose(); }
 
@@ -250,7 +256,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             _lease.DisableGrid(flags, () => Marshal.ThrowExceptionForHR(_shell.View.SetCurrentFolderFlags(4, 0)));
         }
 
-        private void RecoverView()
+        internal void RecoverView()
         {
             if (!_lease.Redraw && !_lease.Grid) return;
             if (!_discovery.Validate(Handles)) return;
@@ -258,7 +264,12 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             if (!_lease.Grid) return;
             RequireCompletedGesture();
             Marshal.ThrowExceptionForHR(_shell.View.GetCurrentFolderFlags(out var flags));
-            _lease.RestoreGrid(flags, () => Marshal.ThrowExceptionForHR(_shell.View.SetCurrentFolderFlags(4, 4)));
+            _lease.RestoreGrid(flags, () =>
+            {
+                Marshal.ThrowExceptionForHR(_shell.View.SetCurrentFolderFlags(4, 4));
+                Marshal.ThrowExceptionForHR(_shell.View.GetCurrentFolderFlags(out var restored));
+                if ((restored & 4) == 0) throw new IOException("Explorer did not restore grid alignment.");
+            });
         }
         private readonly Action _positioned, _redrawn;
         private readonly ExplorerInteractionTrace? _trace;

@@ -88,13 +88,14 @@ public sealed class SettingsViewModel : ObservableObject
     private string _error = "";
     public string Error { get => _error; private set { if (SetProperty(ref _error, value)) OnPropertyChanged(nameof(HasError)); } }
     public bool HasError => Error.Length != 0;
-    public bool CanChangeStartup => _startup is not null;
+    private bool _startupUnavailable;
+    public bool CanChangeStartup => _startup is not null && !_startupUnavailable;
     public bool IsStartupEnabled
     {
         get => _isEnabled;
         set
         {
-            if (_startup is null || value == _isEnabled) return;
+            if (_startup is null || _startupUnavailable || value == _isEnabled) return;
             try { _startup.SetEnabled(value); _isEnabled = _startup.IsEnabled(); Error = ""; }
             catch (Exception error) { Report(error); }
             // Revert the toggle on failed writes, even when the backing field did not change.
@@ -114,8 +115,10 @@ public sealed class SettingsViewModel : ObservableObject
     }
     public void Refresh()
     {
-        try { _isEnabled = _startup?.IsEnabled() == true; Error = ""; OnPropertyChanged(nameof(IsStartupEnabled)); }
-        catch (Exception error) { Report(error); }
+        try { _isEnabled = _startup?.IsEnabled() == true; _startupUnavailable = false; Error = ""; }
+        catch (Exception error) { _startupUnavailable = true; Report(error); }
+        OnPropertyChanged(nameof(IsStartupEnabled));
+        OnPropertyChanged(nameof(CanChangeStartup));
         try
         {
             if (_preferences is not null) _currentPreferences = _preferences.Load();

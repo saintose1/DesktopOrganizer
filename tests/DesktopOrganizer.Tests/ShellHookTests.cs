@@ -111,6 +111,23 @@ public sealed class ShellHookTests
     }
 
     [Fact]
+    public void InstalledDigestWinsOverLockedPreviousAndPortableVersions()
+    {
+        using var root = new TestDirectory();
+        var folder = root.DirectoryPath;
+        var portable = Path.Combine(folder, "DesktopOrganizer.ShellHook.dll");
+        Assert.Equal(portable, ShellHookBridge.ResolvePath(folder));
+        using var old = new FileStream(portable, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        var source = Path.Combine(AppContext.BaseDirectory, Path.GetFileName(portable));
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(source)));
+        var installed = Path.Combine(folder, $"DesktopOrganizer.ShellHook.{digest}.dll");
+        File.Copy(source, installed);
+        Assert.Equal(installed, ShellHookBridge.ResolvePath(folder));
+        using var verified = ShellHookBridge.OpenVerified(installed);
+        Assert.Throws<IOException>(() => File.OpenWrite(installed));
+    }
+
+    [Fact]
     public void MissingAndStaleHookFailBeforeLoading()
     {
         using var root = new TestDirectory();

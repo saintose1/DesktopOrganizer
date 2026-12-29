@@ -112,8 +112,22 @@ public sealed unsafe class ShellHookBridge : IDisposable
     public ShellHookBridge(ILogger<ShellHookBridge> logger, string? dllPath = null)
     {
         _logger = logger;
-        _dllPath = Path.GetFullPath(dllPath ?? Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.ShellHook.dll"));
+        _dllPath = Path.GetFullPath(dllPath ?? ResolvePath(AppContext.BaseDirectory));
         _proc = OnMessage;
+    }
+
+    private static string ExpectedHash()
+    {
+        using var resource = typeof(ShellHookBridge).Assembly.GetManifestResourceStream("DesktopOrganizer.ShellHook.sha256")
+            ?? throw new InvalidDataException("Missing native digest.");
+        using var reader = new StreamReader(resource);
+        return reader.ReadToEnd().Trim();
+    }
+
+    internal static string ResolvePath(string directory)
+    {
+        var installed = Path.Combine(directory, $"DesktopOrganizer.ShellHook.{ExpectedHash()}.dll");
+        return File.Exists(installed) ? installed : Path.Combine(directory, "DesktopOrganizer.ShellHook.dll");
     }
 
     internal static FileStream OpenVerified(string path)
@@ -121,10 +135,7 @@ public sealed unsafe class ShellHookBridge : IDisposable
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
-            using var resource = typeof(ShellHookBridge).Assembly.GetManifestResourceStream("DesktopOrganizer.ShellHook.sha256")
-                ?? throw new InvalidDataException("Missing native digest.");
-            using var reader = new StreamReader(resource);
-            var expected = reader.ReadToEnd().Trim();
+            var expected = ExpectedHash();
             if (RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
                 !string.Equals(expected, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)), StringComparison.Ordinal))
                 throw new InvalidDataException("ShellHook does not match this build.");

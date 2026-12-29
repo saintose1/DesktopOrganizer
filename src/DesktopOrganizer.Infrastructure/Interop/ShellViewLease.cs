@@ -13,7 +13,7 @@ internal sealed class ShellViewLease
     internal bool Grid { get; private set; }
     internal bool Redraw { get; private set; }
 
-    internal ShellViewLease(string? path, ViewGeneration owner)
+    internal ShellViewLease(string? path, ViewGeneration owner, Func<ViewGeneration, bool>? targetGone = null)
     {
         _path = path;
         _owner = owner;
@@ -24,7 +24,14 @@ internal sealed class ShellViewLease
             if (file.Length > 4096 || JsonSerializer.Deserialize<Journal>(file) is not { Version: 1 } prior ||
                 prior.Owner.Process == 0 || prior.Owner.Started <= 0 || prior.Owner.DefView == 0 || prior.Owner.List == 0)
                 throw new InvalidDataException("Invalid Shell view recovery journal.");
-            if (prior.Owner != owner) return;
+            if (prior.Owner != owner)
+            {
+                if (targetGone is null) return;
+                if (!targetGone(prior.Owner)) throw new IOException("Previous Explorer view still exists.");
+                file.Dispose();
+                File.Delete(path);
+                return;
+            }
             Grid = prior.Grid;
             Redraw = prior.Redraw;
         }

@@ -55,27 +55,15 @@ if (args.Length == 2 && args[0] == "--recover-desktop")
     if (DesktopDiagnostics.Inspect(desktop).Count != 0) throw new InvalidOperationException("Live Fence surfaces prevent recovery.");
     var directory = Path.GetFullPath(args[1]);
     // Reuse the HWND/PID-validated crash journal; never guess another renderer's original properties.
-    using (var layer = new ExplorerIconLayer(desktop, discovery, NullLogger<ExplorerIconLayer>.Instance,
-        Path.Combine(directory, "desktop-presentation.json"), enabled: false)) { }
-    Console.WriteLine("Original Explorer presentation restored: " + DesktopDiagnostics.CompositionState(desktop));
-    using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
-    var snapshot = await icons.ReadAsync();
-    if (!snapshot.Connected || !snapshot.CanPosition || snapshot.Error is not null) throw new InvalidOperationException("Complete recovery snapshot unavailable.");
-    var journal = new JsonIconRecoveryStore(directory, NullLogger<JsonIconRecoveryStore>.Instance);
-    var present = FenceIconLayout.Match(snapshot.Icons);
-    var monitors = DesktopDiagnostics.MonitorAreas();
-    var pending = journal.Load();
-    var targets = IconPlacement.SafeReturns(pending.Where(t => present.TryGetValue(t.StableId, out var icon) &&
-        !IconPlacement.Visible(icon, monitors)).ToArray(), snapshot, monitors);
-    pending = targets.Concat(pending).DistinctBy(t => t.StableId, FenceIconLayout.IdentityComparer).ToArray();
-    journal.Save(pending);
-    if (targets.Length != 0) await icons.PositionDropAsync(targets);
-    var verified = await icons.ReadAsync();
-    if (!IconPlacement.AtTargets(verified, targets)) throw new InvalidOperationException("Recovery position readback failed; journal retained.");
-    var remaining = IconPlacement.Unresolved(pending, verified, monitors);
-    journal.Save(remaining);
-    Console.WriteLine($"Verified {pending.Count - remaining.Count} return positions, {remaining.Count} unresolved. Visible desktop items unchanged.");
-    return remaining.Count == 0 ? 0 : 1;
+        using var layer = new ExplorerIconLayer(desktop, discovery, NullLogger<ExplorerIconLayer>.Instance,
+            Path.Combine(directory, "desktop-presentation.json"), recoveryOnly: true);
+        using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance,
+            concealmentJournal: Path.Combine(directory, HiddenItemsRecovery.JournalName));
+        await icons.RestoreViewAsync(default);
+        var journal = new JsonIconRecoveryStore(directory, NullLogger<JsonIconRecoveryStore>.Instance);
+        var complete = await DesktopMaintenance.ReturnParkedAsync(journal, icons, DesktopDiagnostics.MonitorAreas);
+        Console.WriteLine($"Position recovery: {journal.Load().Count} unresolved. Visible desktop items unchanged.");
+        return complete ? 0 : 1;
 }
 if (args.Length == 1 && args[0] == "--shell-hook-probe")
 {

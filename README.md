@@ -27,8 +27,9 @@ The interface is available in English and Russian (Settings → Language).
 
 - **Install:** download `DesktopOrganizer-<version>-setup.exe` (per-user, no admin rights) or the portable
   zip from [Releases](https://github.com/saintose1/DesktopOrganizer/releases). No .NET runtime required.
-- **Recovery** — when the native hook is unavailable, the fallback may hide eligible local items.
-  Exit via the tray first. After a crash run `DesktopOrganizer.App.exe --RestoreHidden=true`.
+- **Maintenance** — before updating or uninstalling, choose **Exit** in the tray. Setup checks desktop recovery before replacing files. If it reports a busy session, incomplete recovery or a locked module, keep the old installation and the recovery files. Retry after resolving the reported issue. Setup never restarts Explorer. Moving a portable copy requires confirming a new startup entry in Settings.
+
+- **Recovery** — when the native hook is unavailable, the fallback may hide eligible local items. After a crash run `DesktopOrganizer.App.exe --RestoreHidden=true`.
   Unverified legacy entries require individual consent. Quiet recovery preserves unresolved records and exits with code 1.
 - **Build** with the .NET 10 SDK and MSYS2 UCRT64 g++ or an MSVC x64 developer prompt. Both `dotnet build DesktopOrganizer.sln` and `dotnet test DesktopOrganizer.sln` build and verify the native DLL. Use `scripts/publish.ps1 -Compiler g++.exe` or `-Compiler cl.exe` to package it.
 
@@ -165,7 +166,8 @@ dotnet run --project src/DesktopOrganizer.App -c Release
 
 Закрытие окна сохраняет процесс в трее. Для полного завершения выберите
 **ПКМ по значку трея → Выход**; перед заменой сборки завершайте приложение так же.
-Автозапуск привязан к текущему EXE: после перемещения приложения включите его заново.
+Автозапуск привязан к пути EXE. После переноса portable-копии включите его в настройках и подтвердите замену. При слишком длинном пути недоступна только эта настройка.
+Перед обновлением или удалением выберите **Выход** в трее. Установщик проверяет восстановление значков и свойств Проводника. Если приложение занято или возврат не подтверждён, сохраните старую установку и журналы. Устраните причину и повторите попытку. Установщик не перезапускает Проводник. Старая занятая версионная DLL может остаться до следующего обслуживания. При блокировке удаления выйдите из сеанса Windows и повторите после входа. Для дополнительных профилей завершите восстановление с их собственным каталогом данных.
 Установщик: `DesktopOrganizer-<версия>-setup.exe` из GitHub Releases или `scripts/publish.ps1`.
 
 ## Данные и приватность

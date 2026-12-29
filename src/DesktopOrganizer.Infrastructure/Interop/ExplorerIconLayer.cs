@@ -21,10 +21,11 @@ internal sealed class ExplorerIconLayer : IDisposable
     private bool _fenceCompositionEnabled;
     private sealed record State(long Window, uint ExplorerPid, uint Extended, uint ListStyles, uint Background, uint TextBackground,
         bool RegionCaptured = false, byte[]? WindowRegion = null);
-    public ExplorerIconLayer(DesktopHandles handles, DesktopDiscovery discovery, ILogger logger, string? recoveryPath, bool enabled = true, ExplorerInteractionTrace? trace = null)
+    public ExplorerIconLayer(DesktopHandles handles, DesktopDiscovery discovery, ILogger logger, string? recoveryPath, bool enabled = true, ExplorerInteractionTrace? trace = null, bool recoveryOnly = false)
     {
         _handles = handles; _discovery = discovery; _logger = logger; _recoveryPath = recoveryPath; _trace = trace;
         Recover();
+        if (recoveryOnly) return;
         var list = handles.IconList;
         var original = new State((long)list, handles.ProcessId, (uint)NativeMethods.GetWindowStyle(list, -20),
             (uint)Scalar(list, 0x1037, 0, 0), (uint)Scalar(list, 0x1000, 0, 0),
@@ -107,8 +108,16 @@ internal sealed class ExplorerIconLayer : IDisposable
     }
     private void Recover()
     {
-        if (_recoveryPath is null || !File.Exists(_recoveryPath)) return;
-        var state = JsonSerializer.Deserialize<State>(File.ReadAllText(_recoveryPath)) ?? throw new InvalidDataException("Invalid desktop presentation recovery file.");
+        if (_recoveryPath is null) return;
+        State state;
+        try
+        {
+            using var file = File.OpenRead(_recoveryPath);
+            if (file.Length > 4 * 1024 * 1024 || JsonSerializer.Deserialize<State>(file) is not { Window: not 0, ExplorerPid: not 0 } saved)
+                throw new InvalidDataException("Invalid desktop presentation recovery file.");
+            state = saved;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return; }
         if (!TargetGone((nint)state.Window, state.ExplorerPid))
         {
             if (state.Window != (long)_handles.IconList || state.ExplorerPid != _handles.ProcessId || !_discovery.Validate(_handles))
@@ -180,6 +189,7 @@ internal sealed class ExplorerIconLayer : IDisposable
     {
         if (_original is null) return;
         if (_discovery.Validate(_handles)) Restore(_original);
+        else if (!TargetGone(_handles.IconList, _handles.ProcessId)) return;
         _original = null;
         if (_recoveryPath is not null && File.Exists(_recoveryPath)) File.Delete(_recoveryPath);
         _logger.LogInformation("Explorer native background properties restored");

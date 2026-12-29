@@ -262,6 +262,12 @@ public static class Texts
         ["Сетка Explorer временно отключена; восстановится при закрытии приложения."] =
             "Explorer's grid is temporarily off; it is restored when the application closes.",
         // Startup registration
+        ["Предыдущая копия DesktopOrganizer недоступна. Запускать эту копию вместе с Windows?"] =
+            "The previous copy of DesktopOrganizer is unavailable. Start this copy with Windows?",
+        ["Автозапуск занят другой командой. Заменить её запуском этой копии DesktopOrganizer?"] =
+            "Another command uses this startup entry. Replace it with this copy of DesktopOrganizer?",
+        ["Значение автозапуска имеет другой формат."] = "The startup entry has an unexpected format.",
+        ["Настройка автозапуска изменилась. Обновите её и повторите попытку."] = "The startup entry changed. Refresh and try again.",
         ["Требуется абсолютный путь к исполняемому файлу приложения."] = "An absolute path to the application executable is required.",
         ["Путь слишком длинный для Windows Run. Переместите приложение в папку с более коротким путём."] =
             "The path is too long for Windows Run. Move the application to a folder with a shorter path.",

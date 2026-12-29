@@ -30,6 +30,8 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        var maintenance = e.Args.Contains("--PrepareForMaintenance=true", StringComparer.OrdinalIgnoreCase);
+        var quiet = maintenance || e.Args.Contains("--Quiet=true", StringComparer.OrdinalIgnoreCase);
 
         try
         {
@@ -41,6 +43,11 @@ public partial class App : Application
 
             builder.Logging.ClearProviders();
             var noDesktop = bool.TryParse(builder.Configuration["NoDesktop"], out var isolated) && isolated;
+            if (maintenance && (noDesktop || builder.Configuration["StorageDirectory"] is not null))
+            {
+                Shutdown((int)MaintenanceResult.Busy);
+                return;
+            }
             var dataDirectory = ResolveStorage(builder.Configuration["StorageDirectory"], noDesktop);
             // Interface language first, so even the earliest message boxes use it.
             try
@@ -53,20 +60,25 @@ public partial class App : Application
             var storageKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dataDirectory.ToUpperInvariant())));
             _instanceMutex = new Mutex(true, $"Local\\DesktopOrganizer-{storageKey}", out _ownsMutex);
             var restoreHidden = bool.TryParse(builder.Configuration["RestoreHidden"], out var restore) && restore;
-            var quiet = bool.TryParse(builder.Configuration["Quiet"], out var silent) && silent;
+            quiet |= bool.TryParse(builder.Configuration["Quiet"], out var silent) && silent;
             if (!_ownsMutex)
             {
                 if (!quiet) MessageBox.Show(restoreHidden
                     ? Texts.T("Сначала закройте DesktopOrganizer через трей → «Выход»: он сам вернёт скрытые ярлыки.")
                     : Texts.T("DesktopOrganizer уже запущен для этой папки данных."), "DesktopOrganizer");
-                Shutdown(restoreHidden ? 2 : 0);
+                Shutdown(restoreHidden || maintenance ? 2 : 0);
                 return;
             }
             if (noDesktop && restoreHidden) { Shutdown(2); return; }
-            if (!noDesktop && (_desktopLease = DesktopSession.TryAcquire()) is null)
+            if (!noDesktop && (_desktopLease = DesktopSession.TryAcquire(maintenance)) is null)
             {
                 if (!quiet) MessageBox.Show(Texts.T("Рабочий стол уже занят другим экземпляром DesktopOrganizer."), "DesktopOrganizer");
                 Shutdown(2);
+                return;
+            }
+            if (maintenance)
+            {
+                Shutdown((int)await DesktopMaintenance.PrepareAsync(dataDirectory));
                 return;
             }
             if (!noDesktop && !restoreHidden) _dataDirectory = dataDirectory;
@@ -129,7 +141,7 @@ public partial class App : Application
         catch (Exception exception)
         {
             _logger?.LogCritical(exception, "DesktopOrganizer failed to start");
-            MessageBox.Show(
+            if (!quiet) MessageBox.Show(
                 Texts.F("Не удалось запустить DesktopOrganizer.\n{0}", exception.Message),
                 "DesktopOrganizer",
                 MessageBoxButton.OK,
@@ -158,7 +170,13 @@ public partial class App : Application
         if (noDesktop) return;
 
         services.AddSingleton<IStartupRegistration>(provider => new WindowsStartupRegistration(
-            Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.App.exe"), provider.GetRequiredService<ILogger<WindowsStartupRegistration>>()));
+            Path.Combine(AppContext.BaseDirectory, "DesktopOrganizer.App.exe"), provider.GetRequiredService<ILogger<WindowsStartupRegistration>>())
+        {
+            ConfirmRebind = stale => MessageBox.Show(stale
+                ? Texts.T("Предыдущая копия DesktopOrganizer недоступна. Запускать эту копию вместе с Windows?")
+                : Texts.T("Автозапуск занят другой командой. Заменить её запуском этой копии DesktopOrganizer?"),
+                "DesktopOrganizer", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes
+        });
         services.AddSingleton<Func<MainWindow>>(provider => provider.GetRequiredService<MainWindow>);
         services.AddSingleton<FenceBitmapRenderer>();
         services.AddSingleton<DesktopIntegrationService>();
