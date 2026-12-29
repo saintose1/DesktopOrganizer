@@ -62,7 +62,7 @@ public sealed class SettingsViewModel : ObservableObject
             OnPropertyChanged();
         }
     }
-    public bool IsThemeSystem { get => _currentPreferences.Theme is null; set { if (value) SetTheme(null); } }
+    public bool IsThemeSystem { get => _currentPreferences.Theme == AppPreferences.SystemTheme; set { if (value) SetTheme(AppPreferences.SystemTheme); } }
     public bool IsThemeLight { get => _currentPreferences.Theme == AppPreferences.LightTheme; set { if (value) SetTheme(AppPreferences.LightTheme); } }
     public bool IsThemeDark { get => _currentPreferences.Theme == AppPreferences.DarkTheme; set { if (value) SetTheme(AppPreferences.DarkTheme); } }
     private void SetTheme(string? theme)

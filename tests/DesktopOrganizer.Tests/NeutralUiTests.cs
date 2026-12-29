@@ -7,10 +7,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DesktopOrganizer.Tests;
 
-/// <summary>Forest UI: pages, Overview statistics, Rules page, theme preference and the Forest preset.</summary>
 /// <remarks>Asserts Russian text, so it never runs in parallel with LocalizationTests, which switches the language.</remarks>
 [Collection("Interface language")]
-public sealed class ForestUiTests
+public sealed class NeutralUiTests
 {
     private static MainWindowViewModel ViewModel(TestDirectory directory)
         => new(new JsonFenceStore(directory.DirectoryPath, NullLogger<JsonFenceStore>.Instance), NullLogger<MainWindowViewModel>.Instance);
@@ -71,14 +70,14 @@ public sealed class ForestUiTests
     }
 
     [Theory]
-    [InlineData(@"C:\Desktop\Steam.lnk", "icon-shortcut.png")]
-    [InlineData(@"C:\Desktop\Отчёт.PDF", "icon-pdf.png")]
-    [InlineData(@"C:\Desktop\song.mp3", "icon-music.png")]
-    [InlineData(@"C:\Desktop\Projects", "icon-folder.png")]
-    [InlineData("::{645FF040-5081-101B-9F08-00AA002F954E}", "icon-bin.png")]
-    [InlineData("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "icon-desktop.png")]
-    [InlineData(@"C:\Desktop\data.unknownext", "icon-document.png")]
-    public void ItemsGetADecorativeCategoryIcon(string identity, string file) => Assert.EndsWith(file, ForestIcons.For(identity));
+    [InlineData(@"C:\Desktop\Steam.lnk", "IconCategoryShortcut")]
+    [InlineData(@"C:\Desktop\Отчёт.PDF", "IconCategoryPdf")]
+    [InlineData(@"C:\Desktop\song.mp3", "IconCategoryMusic")]
+    [InlineData(@"C:\Desktop\Projects", "IconCategoryFolder")]
+    [InlineData("::{645FF040-5081-101B-9F08-00AA002F954E}", "IconCategoryBin")]
+    [InlineData("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "IconCategoryDesktop")]
+    [InlineData(@"C:\Desktop\data.unknownext", "IconCategoryDocument")]
+    public void ItemsGetADecorativeCategoryIcon(string identity, string file) => Assert.EndsWith(file, CategoryIcons.For(identity));
 
     [Fact]
     public void EveryCategoryIconReferencedByTheMapExistsInTheAssets()
@@ -86,11 +85,10 @@ public sealed class ForestUiTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "DesktopOrganizer.sln"))) root = root.Parent;
         Assert.NotNull(root);
-        var folder = Path.Combine(root.FullName, "src", "DesktopOrganizer.App", "Assets", "Forest");
+        var icons = File.ReadAllText(Path.Combine(root.FullName, "src", "DesktopOrganizer.App", "Themes", "NeutralIcons.xaml"));
         foreach (var identity in new[] { "a.exe", "a.bat", "a.lnk", "a.url", "a.pdf", "a.docx", "a.txt", "a.xlsx", "a.pptx", "a.png", "a.mp4", "a.mp3", "a.zip",
                      "a.iso", "a.eml", "a.ics", "a.psd", "a.json", "folder", "::{645FF040}", "::{x}", "a.unknownext" })
-            Assert.True(File.Exists(Path.Combine(folder, ForestIcons.For(identity)[(ForestIcons.For(identity).LastIndexOf('/') + 1)..])), identity);
-        foreach (var asset in new[] { "banner.jpg", "moss-frond.png" }) Assert.True(File.Exists(Path.Combine(folder, asset)), asset);
+            Assert.Contains($"x:Key=\"{CategoryIcons.For(identity)}\"", icons);
     }
 
     [Fact]
@@ -180,18 +178,23 @@ public sealed class ForestUiTests
     }
 
     [Fact]
-    public void ThemePreferenceIsStoredAndOldFilesFollowWindows()
+    public void ThemePreferenceIsStoredAndOldFilesUseGraphite()
     {
         using var directory = new TestDirectory();
         var store = new JsonAppPreferences(directory.DirectoryPath, NullLogger<JsonAppPreferences>.Instance);
-        Assert.Null(store.Load().Theme);
+        Assert.Equal("dark", store.Load().Theme);
         store.Save(new AppPreferences(true, 0.2, 0.1, "en", AppPreferences.LightTheme));
         var loaded = store.Load();
         Assert.Equal(AppPreferences.LightTheme, loaded.Theme);
         Assert.Equal("en", loaded.Language);
         Assert.True(loaded.AutoExpandOnHover);
         File.WriteAllText(Path.Combine(directory.DirectoryPath, "settings.json"), """{"AutoExpandOnHover":true,"ExpandAnimationSeconds":0.2,"CollapseAnimationSeconds":0.1}""");
-        Assert.Null(store.Load().Theme);
-        Assert.Null(new AppPreferences(theme: "purple").Theme);
+        Assert.Equal("dark", store.Load().Theme);
+        Assert.Equal("dark", new AppPreferences(theme: "purple").Theme);
+        foreach (var mode in new[] { "dark", "light", "system" })
+        {
+            store.Save(new AppPreferences(theme: mode));
+            Assert.Equal(mode, store.Load().Theme);
+        }
     }
 }

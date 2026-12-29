@@ -37,6 +37,7 @@ public static class Motion
     public static void SetLift(DependencyObject o, bool v) => o.SetValue(LiftProperty, v);
 
     private static bool Enabled => SystemParameters.ClientAreaAnimation;
+    internal static double TransitionSeconds(double seconds, bool enabled) => enabled ? seconds : 0;
 
     private static TranslateTransform OwnTransform(UIElement element)
     {
@@ -77,7 +78,7 @@ public static class Motion
     {
         if (sender is not UIElement element) return;
         var transform = OwnTransform(element);
-        if (!Enabled) { transform.BeginAnimation(TranslateTransform.YProperty, null); transform.Y = y; return; }
+        if (!Enabled) { transform.BeginAnimation(TranslateTransform.YProperty, null); transform.Y = 0; return; }
         transform.BeginAnimation(TranslateTransform.YProperty,
             new DoubleAnimation(y, TimeSpan.FromMilliseconds(160)) { EasingFunction = Ease });
     }

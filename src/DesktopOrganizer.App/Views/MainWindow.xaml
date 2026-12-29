@@ -12,20 +12,6 @@
             <Setter Property="Margin" Value="12,0,0,0" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
-        <Style x:Key="NavFern" TargetType="Image">
-            <Setter Property="Source" Value="/DesktopOrganizer.App;component/Assets/Forest/moss-frond.png" />
-            <Setter Property="Height" Value="38" />
-            <Setter Property="HorizontalAlignment" Value="Right" />
-            <Setter Property="Margin" Value="0,0,-6,0" />
-            <Setter Property="Opacity" Value="0.85" />
-            <Setter Property="IsHitTestVisible" Value="False" />
-            <Setter Property="Visibility" Value="Collapsed" />
-            <Setter Property="views:Motion.TargetOpacity" Value="0.85" />
-            <Setter Property="views:Motion.OffsetX" Value="12" />
-            <Setter Property="views:Motion.OffsetY" Value="0" />
-            <Setter Property="views:Motion.Duration" Value="320" />
-            <Setter Property="views:Motion.Enter" Value="True" />
-        </Style>
     </Window.Resources>
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="40" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False" />
@@ -44,7 +30,7 @@
                         <Button Style="{StaticResource WindowCloseButton}" Content="&#xE8BB;" Click="CloseWindow" AutomationProperties.Name="{l:Tr 'Скрыть в трей'}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
-                        <Image Source="/DesktopOrganizer.App;component/Assets/Forest/moss-frond.png" Height="22" RenderOptions.BitmapScalingMode="HighQuality" />
+                <Path Width="16" Height="16" Stretch="Uniform" Fill="{DynamicResource Text}" Data="M0,0 H7 V16 H0 Z M9,0 H16 V7 H9 Z M9,9 H16 V16 H9 Z" />
                         <TextBlock Text="Desktop Organizer" FontSize="14" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                 </DockPanel>
@@ -75,7 +61,6 @@
                                 </Button.Style>
                                 <Grid>
                                     <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE80F;" /><TextBlock Style="{StaticResource NavLabel}" Text="{l:Tr 'Обзор'}" /></StackPanel>
-                                    <Image Style="{StaticResource NavFern}" Visibility="{Binding IsOverviewPage, Converter={StaticResource BoolToVisibility}}" />
                                 </Grid>
                             </Button>
                             <Button Command="{Binding OpenFencesCommand}" AutomationProperties.AutomationId="FencesPage">
@@ -91,7 +76,6 @@
                                 </Button.Style>
                                 <Grid>
                                     <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xF0E2;" /><TextBlock Style="{StaticResource NavLabel}" Text="{l:Tr 'Группы'}" /></StackPanel>
-                                    <Image Style="{StaticResource NavFern}" Visibility="{Binding IsFencesPage, Converter={StaticResource BoolToVisibility}}" />
                                 </Grid>
                             </Button>
                             <Button Command="{Binding OpenRulesCommand}" AutomationProperties.AutomationId="RulesPage">
@@ -107,7 +91,6 @@
                                 </Button.Style>
                                 <Grid>
                                     <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE8A5;" /><TextBlock Style="{StaticResource NavLabel}" Text="{l:Tr 'Правила'}" /></StackPanel>
-                                    <Image Style="{StaticResource NavFern}" Visibility="{Binding IsRulesPage, Converter={StaticResource BoolToVisibility}}" />
                                 </Grid>
                             </Button>
                         </StackPanel>
@@ -127,7 +110,6 @@
                                 </Button.Style>
                                 <Grid>
                                     <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE713;" /><TextBlock Style="{StaticResource NavLabel}" Text="{l:Tr 'Настройки'}" /></StackPanel>
-                                    <Image Style="{StaticResource NavFern}" Visibility="{Binding IsSettingsPage, Converter={StaticResource BoolToVisibility}}" />
                                 </Grid>
                             </Button>
                         </StackPanel>

@@ -3,24 +3,17 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-/// <summary>
-/// Forest branding: a vector fern frond. application.ico — frond on a dark moss tile (EXE, window, taskbar,
-/// desktop shortcut, installer); tray.ico — the frond alone, bolder, readable on light and dark taskbars.
-/// Small sizes use fewer, larger leaflets so the shape survives 16 px.
-/// </summary>
 internal static class Program
 {
     private static readonly int[] Sizes = [16, 20, 24, 32, 48, 64, 128, 256];
-    private static readonly Color Moss = Color.FromRgb(0x13, 0x24, 0x19), MossEdge = Color.FromRgb(0x2E, 0x4A, 0x33);
-    private static readonly Color Sage = Color.FromRgb(0x86, 0xA3, 0x5F), SageLight = Color.FromRgb(0xB8, 0xCC, 0x86);
-    private static readonly Color Leaf = Color.FromRgb(0x7F, 0xA8, 0x4E), LeafLight = Color.FromRgb(0xA9, 0xC8, 0x72), Stem = Color.FromRgb(0x5E, 0x7F, 0x3A);
 
     [STAThread]
     private static void Main(string[] args)
     {
         var directory = Path.GetFullPath(args.Length == 1 ? args[0] : "src/DesktopOrganizer.App/Assets/Branding");
+        Directory.CreateDirectory(directory);
         var main = Sizes.Select(size => Render(size, dc => DrawApplication(dc, size))).ToArray();
-        var tray = Sizes.Select(size => Render(size, dc => DrawTray(dc, size))).ToArray();
+        var tray = Sizes.Select(size => Render(size, dc => DrawTrayBadge(dc, size))).ToArray();
         WriteIcon(Path.Combine(directory, "application.ico"), main);
         WriteIcon(Path.Combine(directory, "tray.ico"), tray);
         File.WriteAllBytes(Path.Combine(directory, "tray-preview.png"), tray[5]);
@@ -38,78 +31,74 @@ internal static class Program
         using var stream = new MemoryStream(); encoder.Save(stream); return stream.ToArray();
     }
 
+    /// <summary>
+    /// Neutral Graphite Application Icon (EXE, desktop shortcut, taskbar, window, installer).
+    /// Architectural 3-Fence mark inside a refined matte deep-graphite squircle tile.
+    /// </summary>
     private static void DrawApplication(DrawingContext dc, int size)
     {
-        var tile = new Rect(2, 2, 60, 60);
-        var radius = size <= 24 ? 9 : 13;
-        dc.DrawRoundedRectangle(new SolidColorBrush(Moss), new Pen(new SolidColorBrush(MossEdge), size <= 24 ? 3 : 2), tile, radius, radius);
-        // Faint moss mound the frond grows from.
-        if (size >= 32)
-            dc.DrawGeometry(new SolidColorBrush(Color.FromArgb(0x55, 0x4F, 0x73, 0x40)), null,
-                Geometry.Parse("M8,58 Q16,47 28,50 Q36,44 46,49 Q55,47 58,58 Z"));
-        if (size <= 24)
-            DrawFrond(dc, size, new Point(17, 56), new Point(28, 28), new Point(49, 7), 3, 24, new SolidColorBrush(Sage),
-                new SolidColorBrush(SageLight), new SolidColorBrush(SageLight), 4.5);
-        else
-            DrawFrond(dc, size, new Point(19, 54), new Point(29, 26), new Point(47, 9), size <= 48 ? 6 : 9, 15,
-                new SolidColorBrush(Sage), new SolidColorBrush(SageLight), new SolidColorBrush(SageLight), 2.2);
+        var small = size <= 24;
+        var tileRect = small ? new Rect(2, 2, 60, 60) : new Rect(2.5, 2.5, 59, 59);
+        var tileRadius = small ? 11 : 13;
+
+        // Subtle single-neutral vertical depth (no hue gradient, no glow)
+        var tileFill = new LinearGradientBrush(
+            Color.FromRgb(0x21, 0x21, 0x25),
+            Color.FromRgb(0x11, 0x11, 0x14),
+            new Point(0.5, 0), new Point(0.5, 1));
+        var rimBrush = new LinearGradientBrush(
+            Color.FromRgb(0x3F, 0x3F, 0x47),
+            Color.FromRgb(0x23, 0x23, 0x29),
+            new Point(0.5, 0), new Point(0.5, 1));
+
+        dc.DrawRoundedRectangle(tileFill, new Pen(rimBrush, small ? 2.4 : 1.25), tileRect, tileRadius, tileRadius);
+
+        // Signature 3-Fence asymmetric grid mark (crisp architectural proportions, sharp nested radii)
+        var bright = new SolidColorBrush(Color.FromRgb(0xF2, 0xF2, 0xF5));
+        var muted  = new SolidColorBrush(Color.FromRgb(0x7C, 0x7C, 0x86));
+
+        var pad = small ? 13.0 : 14.0;
+        var gap = small ? 5.0 : 4.2;
+        var inner = 64.0 - pad * 2;
+        var colW = (inner - gap) / 2.0;
+        var rowH = (inner - gap) / 2.0;
+        var r = small ? 2.6 : 3.0;
+
+        // Left tall Fence
+        dc.DrawRoundedRectangle(bright, null, new Rect(pad, pad, colW, inner), r, r);
+        // Top-right secondary Fence (architectural mid-graphite step)
+        dc.DrawRoundedRectangle(muted, null, new Rect(pad + colW + gap, pad, colW, rowH), r, r);
+        // Bottom-right Fence (crisp off-white)
+        dc.DrawRoundedRectangle(bright, null, new Rect(pad + colW + gap, pad + rowH + gap, colW, rowH), r, r);
     }
 
-    private static void DrawTray(DrawingContext dc, int size)
+    /// <summary>
+    /// Primary Tray Icon (Option A — Compact Graphite Badge):
+    /// Crisp rounded dark graphite badge with refined neutral rim & bold bright 3-Fence glyph.
+    /// Reads cleanly on both dark (#1C1C1F) and light (#F3F3F6) Windows 11 taskbars.
+    /// </summary>
+    private static void DrawTrayBadge(DrawingContext dc, int size)
     {
-        // No tile: the frond itself fills the square; mid green reads on both light and dark taskbars.
-        if (size <= 24)
-            DrawFrond(dc, size, new Point(11, 62), new Point(25, 30), new Point(55, 2), 3, 30, new SolidColorBrush(Leaf),
-                new SolidColorBrush(LeafLight), new SolidColorBrush(Stem), 6.5);
-        else
-            DrawFrond(dc, size, new Point(14, 61), new Point(26, 28), new Point(52, 3), size <= 48 ? 6 : 9, 20,
-                new SolidColorBrush(Leaf), new SolidColorBrush(LeafLight), new SolidColorBrush(Stem), 3.4);
-    }
+        var small = size <= 24;
+        var rect = small ? new Rect(2, 2, 60, 60) : new Rect(2.5, 2.5, 59, 59);
+        var radius = small ? 12 : 13;
+        var fill = new SolidColorBrush(Color.FromRgb(0x16, 0x16, 0x1A));
+        var rim = new SolidColorBrush(Color.FromRgb(0x56, 0x56, 0x60));
+        dc.DrawRoundedRectangle(fill, new Pen(rim, small ? 3.2 : 1.75), rect, radius, radius);
 
-    /// <summary>A frond along a quadratic stem: pairs of pointed leaflets that shrink toward the tip.</summary>
-    private static void DrawFrond(DrawingContext dc, int size, Point start, Point control, Point end, int pairs, double maxLength,
-        Brush leaf, Brush tipLeaf, Brush stem, double stemWidth)
-    {
-        Point At(double t) => new((1 - t) * (1 - t) * start.X + 2 * (1 - t) * t * control.X + t * t * end.X,
-                                  (1 - t) * (1 - t) * start.Y + 2 * (1 - t) * t * control.Y + t * t * end.Y);
-        Vector Tangent(double t)
-        {
-            var v = new Vector(2 * (1 - t) * (control.X - start.X) + 2 * t * (end.X - control.X),
-                               2 * (1 - t) * (control.Y - start.Y) + 2 * t * (end.Y - control.Y));
-            v.Normalize(); return v;
-        }
-        var stemGeometry = new PathGeometry([new PathFigure(start, [new QuadraticBezierSegment(control, end, true)], false)]);
-        dc.DrawGeometry(null, new Pen(stem, stemWidth) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, stemGeometry);
-        for (var i = 0; i < pairs; i++)
-        {
-            var t = 0.16 + i * (0.74 / pairs);
-            var point = At(t);
-            var tangent = Tangent(t);
-            var length = maxLength * (1 - 0.62 * t);
-            var width = length * (size <= 24 ? 0.5 : 0.36);
-            var brush = t > 0.62 ? tipLeaf : leaf;
-            foreach (var side in new[] { -1, 1 })
-            {
-                // Leaflets point forward along the stem at ~58° from it.
-                var angle = Math.Atan2(tangent.Y, tangent.X) * 180 / Math.PI + side * 58;
-                var shape = Geometry.Parse(FormattableString.Invariant($"M0,0 Q{length * 0.45},{-width} {length},0 Q{length * 0.45},{width} 0,0 Z")).Clone();
-                var transform = new TransformGroup();
-                transform.Children.Add(new RotateTransform(angle));
-                transform.Children.Add(new TranslateTransform(point.X, point.Y));
-                shape.Transform = transform;
-                dc.DrawGeometry(brush, null, shape);
-            }
-        }
-        // Terminal leaflet.
-        var tip = Tangent(1);
-        var tipAngle = Math.Atan2(tip.Y, tip.X) * 180 / Math.PI;
-        var tipLength = maxLength * 0.42;
-        var tipShape = Geometry.Parse(FormattableString.Invariant($"M0,0 Q{tipLength * 0.45},{-tipLength * 0.38} {tipLength},0 Q{tipLength * 0.45},{tipLength * 0.38} 0,0 Z")).Clone();
-        var group = new TransformGroup();
-        group.Children.Add(new RotateTransform(tipAngle));
-        group.Children.Add(new TranslateTransform(At(0.9).X, At(0.9).Y));
-        tipShape.Transform = group;
-        dc.DrawGeometry(tipLeaf, null, tipShape);
+        var bright = new SolidColorBrush(Color.FromRgb(0xF4, 0xF4, 0xF7));
+        var muted  = new SolidColorBrush(Color.FromRgb(0x88, 0x88, 0x94));
+
+        var pad = small ? 13.0 : 14.0;
+        var gap = small ? 5.5 : 4.5;
+        var inner = 64.0 - pad * 2;
+        var colW = (inner - gap) / 2.0;
+        var rowH = (inner - gap) / 2.0;
+        var r = small ? 2.4 : 2.8;
+
+        dc.DrawRoundedRectangle(bright, null, new Rect(pad, pad, colW, inner), r, r);
+        dc.DrawRoundedRectangle(muted, null, new Rect(pad + colW + gap, pad, colW, rowH), r, r);
+        dc.DrawRoundedRectangle(bright, null, new Rect(pad + colW + gap, pad + rowH + gap, colW, rowH), r, r);
     }
 
     private static void WriteIcon(string path, byte[][] images)

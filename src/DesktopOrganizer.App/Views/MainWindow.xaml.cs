@@ -9,6 +9,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
+        SourceInitialized += (_, _) => Themes.ThemeManager.UpdateChrome(this);
     }
     private void CloseWindow(object sender, RoutedEventArgs args) => Close();
     private void MinimizeWindow(object sender, RoutedEventArgs args) => SystemCommands.MinimizeWindow(this);

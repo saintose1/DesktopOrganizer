@@ -472,7 +472,9 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         var endHeight = FenceInteractionGeometry.VisibleHeight(target, scale);
         var startHeight = _animatedHeight is { } current && current.Id == target.Id ? current.Height :
             _rendered.TryGetValue(target.Id, out var previous) ? FenceInteractionGeometry.VisibleHeight(previous.Fence, previous.Scale) : endHeight;
-        var seconds = target.IsCollapsed ? _settings?.CollapseAnimationSeconds ?? 0.14 : _settings?.ExpandAnimationSeconds ?? 0.18;
+        var seconds = Views.Motion.TransitionSeconds(
+            target.IsCollapsed ? _settings?.CollapseAnimationSeconds ?? 0.14 : _settings?.ExpandAnimationSeconds ?? 0.18,
+            SystemParameters.ClientAreaAnimation);
         var area = _host.GetArea();
         var projection = new FenceHeightAnimationGeometry(target, area);
         Win32DesktopHost.HeightAnimation? nativeAnimation = null;

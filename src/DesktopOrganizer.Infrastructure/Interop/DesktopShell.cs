@@ -7,6 +7,19 @@ namespace DesktopOrganizer.Infrastructure.Interop;
 [SupportedOSPlatform("windows")]
 public static class DesktopShell
 {
+    public static void ApplyWindowTheme(nint window, bool dark)
+    {
+        if (window == 0) return;
+        var mode = dark ? 1 : 0;
+        var round = 2;
+        _ = DwmSetWindowAttribute(window, 20, ref mode, sizeof(int));
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            _ = DwmSetWindowAttribute(window, 33, ref round, sizeof(int));
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+
     public static void PlacePopup(nint window, DesktopPoint anchor)
     {
         using var dpi = new DesktopDpiScope();

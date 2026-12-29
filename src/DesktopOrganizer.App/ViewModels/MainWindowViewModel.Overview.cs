@@ -8,15 +8,13 @@ namespace DesktopOrganizer.App.ViewModels;
 public enum AppPage { Overview, Fences, Rules, Settings }
 
 /// <summary>One tile of a group card on the Overview page. The picture is a decorative category icon, not the Explorer icon.</summary>
-public sealed record OverviewItem(string Name, string IconUri);
+public sealed record OverviewItem(string Name, string IconKey);
 
 public sealed record OverviewGroup(Guid Id, string Name, string CountText, IReadOnlyList<OverviewItem> Items, string MoreText,
     bool HasMore, bool IsEmpty, string StateText);
 
-/// <summary>Maps a desktop item to one of the mossy category icons in Assets/Forest.</summary>
-public static class ForestIcons
+public static class CategoryIcons
 {
-    private const string Folder = "pack://application:,,,/DesktopOrganizer.App;component/Assets/Forest/icon-";
     private static readonly Dictionary<string, string> ByExtension = new(StringComparer.OrdinalIgnoreCase)
     {
         [".exe"] = "code", [".msi"] = "code", [".bat"] = "terminal", [".cmd"] = "terminal", [".ps1"] = "terminal", [".com"] = "code",
@@ -38,7 +36,7 @@ public static class ForestIcons
             : Path.GetExtension(identity.TrimEnd('\\', '/')) is { Length: > 0 } extension
                 ? ByExtension.GetValueOrDefault(extension, "document")
                 : "folder";
-        return Folder + name + ".png";
+        return "IconCategory" + char.ToUpperInvariant(name[0]) + name[1..];
     }
 }
 
@@ -64,7 +62,7 @@ public sealed partial class MainWindowViewModel
             if (filter.Length > 0 && !fence.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase) &&
                 !fence.Icons.Any(icon => icon.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase))) continue;
             var shown = fence.Icons.Take(OverviewItemsPerGroup)
-                .Select(icon => new OverviewItem(icon.DisplayName, ForestIcons.For(icon.StableId))).ToArray();
+                .Select(icon => new OverviewItem(icon.DisplayName, CategoryIcons.For(icon.StableId))).ToArray();
             var more = fence.Icons.Length - shown.Length;
             OverviewGroups.Add(new OverviewGroup(fence.Id, fence.Name, IconsText(fence.Icons.Length), shown,
                 "+" + more, more > 0, fence.Icons.Length == 0,

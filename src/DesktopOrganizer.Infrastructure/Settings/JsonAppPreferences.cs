@@ -13,8 +13,8 @@ public sealed record AppPreferences
     public double CollapseAnimationSeconds { get; }
     /// <summary>"ru", "en", or null to follow the Windows display language (files from older versions).</summary>
     public string? Language { get; }
-    public const string DarkTheme = "dark", LightTheme = "light";
-    /// <summary>"dark", "light", or null to follow the Windows app mode (files from older versions).</summary>
+    public const string DarkTheme = "dark", LightTheme = "light", SystemTheme = "system";
+    /// <summary>Missing or null defaults to graphite. Only "system" follows Windows.</summary>
     public string? Theme { get; }
     /// <summary>Keep items of collapsed groups hidden while idle (no drop flash, slower expand). Off by default.</summary>
     public bool ConcealCollapsedItems { get; }
@@ -26,7 +26,7 @@ public sealed record AppPreferences
         ExpandAnimationSeconds = expandAnimationSeconds;
         CollapseAnimationSeconds = collapseAnimationSeconds;
         Language = language is Texts.Russian or Texts.English ? language : null;
-        Theme = theme is DarkTheme or LightTheme ? theme : null;
+        Theme = theme is LightTheme or SystemTheme ? theme : DarkTheme;
         ConcealCollapsedItems = concealCollapsedItems;
     }
     private static void ValidateSeconds(double seconds)

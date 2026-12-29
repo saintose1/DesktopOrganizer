@@ -371,8 +371,9 @@ internal static class ExplorerStabilitySmoke
                 var catalog = new ProgramShortcutSearch();
                 var entry = catalog.Load().FirstOrDefault() ?? throw new InvalidOperationException("No Windows shortcut available to test search.");
                 ThemeManager.Apply("dark");
+        Application.Current.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/DesktopOrganizer.App;component/Themes/NeutralIcons.xaml", UriKind.Relative) });
                 Application.Current.Resources.MergedDictionaries.Add(new() { Source =
-                    new Uri("/DesktopOrganizer.App;component/Themes/ForestControls.xaml", UriKind.Relative) });
+                    new Uri("/DesktopOrganizer.App;component/Themes/NeutralControls.xaml", UriKind.Relative) });
                 var searchModel = new ProgramSearchViewModel(catalog) { Query = entry.Name };
                 var popup = new ProgramSearchWindow(searchModel, searchAnchor!.Value);
                 try

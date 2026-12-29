@@ -40,18 +40,6 @@
         </DockPanel>
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel>
-                <Grid Height="150" ClipToBounds="True">
-                    <Image Source="/DesktopOrganizer.App;component/Assets/Forest/banner.jpg" Stretch="UniformToFill" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality" />
-                    <Rectangle Height="44" VerticalAlignment="Bottom">
-                        <Rectangle.Fill>
-                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                <GradientStop Color="Transparent" Offset="0" />
-                                <GradientStop Color="{DynamicResource BannerFade}" Offset="1" />
-                            </LinearGradientBrush>
-                        </Rectangle.Fill>
-                    </Rectangle>
-                    <Border BorderBrush="{DynamicResource Line}" BorderThickness="1" />
-                </Grid>
                 <TextBlock Text="{Binding StatsText}" Style="{StaticResource SectionTitle}" Margin="2,10,0,16" AutomationProperties.AutomationId="OverviewStats" />
                 <StackPanel Visibility="{Binding HasNoGroups, Converter={StaticResource BoolToVisibility}}" Margin="2,24,0,0">
                     <TextBlock Text="{l:Tr 'Начните с первой группы'}" Style="{StaticResource SectionTitle}" />
@@ -81,7 +69,7 @@
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <StackPanel Margin="0,0,0,6">
-                                                    <Image Source="{Binding IconUri}" Width="58" Height="58" RenderOptions.BitmapScalingMode="HighQuality" />
+                                                <Path Style="{StaticResource Vector}" l:IconResource.Key="{Binding IconKey}" />
                                                     <TextBlock Text="{Binding Name}" HorizontalAlignment="Center" TextAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="110" FontSize="13" Margin="0,4,0,0" />
                                                 </StackPanel>
                                             </DataTemplate>

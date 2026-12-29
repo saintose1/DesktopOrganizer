@@ -141,9 +141,9 @@
                 </TextBlock>
               </Border>
               <UniformGrid Columns="3" Margin="6,8,6,8">
-                <StackPanel><Image Source="/DesktopOrganizer.App;component/Assets/Forest/icon-globe.png" Width="40" Height="40" /><TextBlock Text="{l:Tr 'Браузер'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
-                <StackPanel><Image Source="/DesktopOrganizer.App;component/Assets/Forest/icon-code.png" Width="40" Height="40" /><TextBlock Text="{l:Tr 'Редактор'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
-                <StackPanel><Image Source="/DesktopOrganizer.App;component/Assets/Forest/icon-terminal.png" Width="40" Height="40" /><TextBlock Text="{l:Tr 'Терминал'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
+                <StackPanel><Path Style="{StaticResource Vector}" Data="{StaticResource IconCategoryGlobe}" Margin="8" /><TextBlock Text="{l:Tr 'Браузер'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
+                <StackPanel><Path Style="{StaticResource Vector}" Data="{StaticResource IconCategoryCode}" Margin="8" /><TextBlock Text="{l:Tr 'Редактор'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
+                <StackPanel><Path Style="{StaticResource Vector}" Data="{StaticResource IconCategoryTerminal}" Margin="8" /><TextBlock Text="{l:Tr 'Терминал'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
               </UniformGrid>
             </StackPanel>
           </Border>
