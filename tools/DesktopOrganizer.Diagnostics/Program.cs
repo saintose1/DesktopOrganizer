@@ -20,6 +20,7 @@ catch (Exception error)
 
 static async Task<int> RunAsync(string[] args)
 {
+if (args.FirstOrDefault() == "--self-test") return DesktopDiagnostics.SelfTest(args);
 var probe = args.FirstOrDefault() is "--isolated-session" or "--shell-hook-probe" or "--redraw-visibility" or
     "--composition-lease" or "--wallpaper-composition-probe" or "--drop-batch-roundtrip" or "--motion-capture" or
     "--capture-directory" or "--capture-desktop-corner" or "--background-probe" or "--position-roundtrip" or "--offscreen-roundtrip";
@@ -81,7 +82,7 @@ if (args.Length == 1 && args[0] == "--shell-hook-probe")
     var t1 = bridge.ReadTelemetry();
     Console.WriteLine($"After repaint: {t1}");
     bridge.Detach();
-        Console.WriteLine($"Native detach acknowledged={bridge.DetachConfirmed}");
+        Console.WriteLine(bridge.DetachConfirmed ? "Native detach acknowledged" : "Native detach unknown");
         return t1.Attached && t1.CustomDrawItemPre > 0 && bridge.DetachConfirmed ? 0 : 1;
 }
 if (args.Length == 1 && args[0] == "--redraw-visibility")
@@ -114,11 +115,10 @@ if (args.Length == 1 && args[0] == "--drop-batch-roundtrip")
     if (DesktopDiagnostics.Inspect(desktop).Count != 0) throw new InvalidOperationException("Close DesktopOrganizer before the reversible icon batch probe.");
     var trace = new ExplorerInteractionTrace(new DiagnosticTraceLogger());
     using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance, trace);
-    var snapshot = await icons.ReadAsync();
-    if (!snapshot.CanPosition || snapshot.Error is not null) throw new InvalidOperationException("Positioning unavailable.");
-    var source = snapshot.Icons.Where(i => i.Position.X >= 0 && i.Position.Y >= 0).Take(5).ToArray();
-    if (source.Length != 5) throw new InvalidOperationException("Five visible actual items are required.");
-    var original = snapshot.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray();
+    await using var fixtures = await ProbeItems.CreateAsync(icons, 5);
+    var snapshot = fixtures.Snapshot;
+    var source = fixtures.Items;
+    var original = source.Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray();
     var targets = source.Select((i, n) => new DesktopIconTarget(i.StableId, new(1900 + n % 3 * snapshot.Metrics.StepX, 900 + n / 3 * snapshot.Metrics.StepY))).ToArray();
     try
     {
@@ -169,8 +169,8 @@ if (args.Length == 2 && args[0] == "--motion-capture")
 {
     Directory.CreateDirectory(args[1]);
     using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
-    var snapshot = await icons.ReadAsync();
-    var icon = snapshot.Icons.First(i => i.StableId.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase));
+    await using var fixtures = await ProbeItems.CreateAsync(icons, 1);
+    var icon = fixtures.Items.Single();
     DesktopShell.ShowDesktop(); await Task.Delay(200);
     void Capture(string name)
     {
@@ -225,21 +225,23 @@ if (args.Length == 3 && args[0] == "--remember-assigned")
 {
     using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
     var snapshot = await icons.ReadAsync();
-    var ids = new JsonFenceStore(Path.GetDirectoryName(Path.GetFullPath(args[1]))!, NullLogger<JsonFenceStore>.Instance)
-        .Load().Fences.SelectMany(f => f.Icons).Select(i => i.StableId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-    var original = snapshot.Icons.Where(i => ids.Contains(i.StableId)).Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray();
-    File.WriteAllText(args[2], JsonSerializer.Serialize(original));
-    Console.WriteLine($"Remembered {original.Length} assigned icon positions without moving them.");
+    var groups = new JsonFenceStore(Path.GetDirectoryName(Path.GetFullPath(args[1]))!, NullLogger<JsonFenceStore>.Instance).Load();
+    if (groups.Warning != null || !groups.CanWrite) return 1;
+    var ids = groups.Fences.SelectMany(f => f.Icons).Select(i => i.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
+    DesktopDiagnostics.SavePositions(args[2], snapshot, ids);
+    Console.WriteLine($"Remembered {ids.Count} assigned icon positions without moving them.");
     return 0;
 }
 if (args.Length == 2 && args[0] == "--restore-positions")
 {
     using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
     var before = await icons.ReadAsync();
-    if (!before.Connected || !before.CanPosition) return 1;
-    var original = JsonSerializer.Deserialize<DesktopIconTarget[]>(File.ReadAllText(args[1])) ?? throw new InvalidDataException();
+    if (!DesktopDiagnostics.Complete(before) || !before.CanPosition) return 1;
+    var original = DesktopDiagnostics.LoadPositions(args[1]);
+    if (original.Select(i => i.StableId).Except(before.Icons.Select(i => i.StableId), FenceIconLayout.IdentityComparer).Any()) return 1;
     await icons.PositionAsync(original);
     var after = await icons.ReadAsync();
+    if (!DesktopDiagnostics.Complete(after)) return 1;
     foreach (var target in original)
         if (after.Icons.Single(i => i.StableId == target.StableId).Position != target.Position) throw new InvalidOperationException("Icon restoration failed.");
     Console.WriteLine($"Restored {original.Length} remembered icon positions.");
@@ -261,10 +263,10 @@ if (args.Length == 1 && args[0] is "--icons" or "--position-roundtrip" or "--off
     using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
     var snapshot = await icons.ReadAsync();
     Console.WriteLine(JsonSerializer.Serialize(new { snapshot.Connected, snapshot.CanPosition, Count = snapshot.Icons.Count, snapshot.Metrics, HasError = snapshot.Error != null }));
-    if (!snapshot.Connected || snapshot.Icons.Count == 0) return 1;
+    if (!DesktopDiagnostics.Complete(snapshot)) return 1;
     if (args[0] == "--icons") return 0;
-    if (!snapshot.CanPosition) return 1;
-    var icon = snapshot.Icons.First(i => i.StableId.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase));
+    await using var fixtures = await ProbeItems.CreateAsync(icons, 1);
+    var icon = fixtures.Items.Single();
     var target = args[0] == "--offscreen-roundtrip" ? new DesktopPoint(-8192, -8192) : new DesktopPoint(icon.Position.X + 46, icon.Position.Y + 46);
     try
     {
@@ -387,4 +389,69 @@ internal sealed class DiagnosticTraceLogger : ILogger<ExplorerInteractionTrace>
     public bool IsEnabled(LogLevel logLevel) => true;
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
         Func<TState, Exception?, string> formatter) => Console.WriteLine(formatter(state, exception));
+}
+
+// Only used by opt-in movement probes. Never include a pre-existing item in a position batch.
+internal sealed class ProbeItems(DesktopIconService reader, DesktopIconSnapshot initial) : IAsyncDisposable
+{
+    private readonly DesktopIconTarget[] _original = initial.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray();
+    private readonly HashSet<string> _owned = new(FenceIconLayout.IdentityComparer);
+    public DesktopIconSnapshot Snapshot { get; private set; } = initial;
+    public DesktopIcon[] Items => Snapshot.Icons.Where(icon => _owned.Contains(icon.StableId)).ToArray();
+
+    public static async Task<ProbeItems> CreateAsync(DesktopIconService reader, int count)
+    {
+        var before = await reader.ReadAsync();
+        if (!DesktopDiagnostics.Complete(before) || !before.CanPosition) throw new InvalidOperationException("Incomplete baseline.");
+        var folder = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (!Directory.Exists(folder)) throw new DirectoryNotFoundException();
+        var probe = new ProbeItems(reader, before);
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var path = Path.Combine(folder, $"DesktopOrganizer-probe-{Guid.NewGuid():N}.txt");
+                using (File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) probe._owned.Add(path);
+                DesktopDiagnostics.NotifySmokeItemChange(path);
+            }
+            for (int i = 0; i < 80; i++)
+            {
+                var current = await reader.ReadAsync();
+                if (current.CanPosition && DesktopDiagnostics.Complete(current) &&
+                    probe._owned.IsSubsetOf(current.Icons.Select(item => item.StableId)))
+                {
+                    probe.Snapshot = current;
+                    return probe;
+                }
+                await Task.Delay(100);
+            }
+            throw new TimeoutException("Fixture enumeration incomplete.");
+        }
+        catch { await probe.DisposeAsync(); throw; }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        var failures = new List<Exception>();
+        reader.Dispose();
+        foreach (var path in _owned)
+        {
+            try
+            {
+                if (File.Exists(path) && (new FileInfo(path).Length != 0 || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)))
+                    throw new IOException("Fixture replaced.");
+                File.Delete(path);
+                DesktopDiagnostics.NotifySmokeItemChange(path, deleted: true);
+            }
+            catch (Exception error) { failures.Add(error); }
+        }
+        if (failures.Count != 0) throw new AggregateException(failures);
+        using var verifier = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
+        for (int i = 0; i < 80; i++)
+        {
+            if (DesktopDiagnostics.Unchanged(await verifier.ReadAsync(), _original)) return;
+            await Task.Delay(100);
+        }
+        throw new InvalidOperationException("Desktop baseline not restored.");
+    }
 }

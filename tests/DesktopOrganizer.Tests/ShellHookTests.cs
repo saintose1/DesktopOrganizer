@@ -180,6 +180,9 @@ public sealed class ShellHookTests
                 list = NativeMethods.CreateWindowEx(0, "SysListView32", "FolderView", 0x50000000, // WS_CHILD | WS_VISIBLE | LVS_ICON
                     0, 0, 400, 400, parent, 0, wc.Instance, 0);
                 Assert.NotEqual(0, list);
+                var positions = NativeMethods.PositionCalls;
+                Assert.True(NativeMethods.SetWindowPos(list, 0, 0, 0, 0, 0, 0x17));
+                Assert.Equal(positions.Count + 1, NativeMethods.PositionCalls.Count);
 
                 InsertItem(list, 0, "Normal", 20, 20);
                 InsertItem(list, 1, "Hidden", 120, 20);

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Windows;
 using DesktopOrganizer.App.Desktop;
 using DesktopOrganizer.App.ViewModels;
@@ -12,10 +11,14 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 internal static class Program
 {
+    internal static bool IncludeImages { get; private set; }
+
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--ui-self-test"]) return OfflineUi.Run();
         if (!DesktopDiagnostics.AllowSmoke(ref args)) return 2;
+        if (args.FirstOrDefault() == "--include-images") { IncludeImages = true; args = args[1..]; }
         using var owner = DesktopSession.TryAcquire();
         if (owner is null) { Console.Error.WriteLine("Desktop is busy."); return 2; }
         if (args.Length == 1 && args[0] == "--parking-drop-probe") return ParkingDropProbe.Run();
@@ -51,18 +54,19 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--rendering-smoke-background") return RenderingSmoke.Run(showDesktop: false);
         if (args.Length == 1 && args[0] == "--animation-cadence") return AnimationCadenceSmoke.Run();
         if (args.Length == 1 && args[0] == "--input-hit-smoke") return InputHitSmoke.Run();
+        if (args.Length != 0) { Console.Error.WriteLine("Unknown benchmark."); return 2; }
         var app = new Application();
+        LoadResources(app);
         var discovery = new DesktopDiscovery(NullLogger<DesktopDiscovery>.Instance);
         using var host = new Win32DesktopHost(discovery, NullLogger<Win32DesktopHost>.Instance);
         using var desktop = new DesktopIntegrationService(host, new FenceBitmapRenderer(), NullLogger<DesktopIntegrationService>.Instance);
         var original = new Fence(Guid.NewGuid(), "Performance probe", 600, 120, 450, 350);
-        var vm = new MainWindowViewModel(new ProbeStore(original), NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(new ProbeStore(original), NullLogger<MainWindowViewModel>.Instance, desktop);
         var window = new MainWindow(vm);
         window.Show();
         desktop.Start();
         if (!desktop.Connection.Connected) { Console.Error.WriteLine(desktop.Connection.Error); window.Close(); return 1; }
-        var update = typeof(Win32DesktopHost).GetMethod("NotifyInteraction", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .CreateDelegate<Action<FenceInteractionEventArgs>>(host);
+        Action<FenceInteractionEventArgs> update = host.NotifyInteraction;
         var renderer = new FenceBitmapRenderer();
         Measure("GetArea + GetScale", i => { _ = host.GetArea(); _ = host.GetScale(original); });
         Measure("Cached header 450x36", i => renderer.Render(original, new(600, 120, 450, 350), 1));
@@ -97,6 +101,13 @@ internal static class Program
         }
         Console.WriteLine($"{label}: mean={total/count:F3}ms; max={maximum:F3}ms; updates/sec={count/duration.Elapsed.TotalSeconds:F1}; allocated/update={(GC.GetAllocatedBytesForCurrentThread()-allocated)/count:N0} bytes");
     }
+    internal static void LoadResources(Application app)
+    {
+        foreach (var name in new[] { "GraphiteDark", "NeutralIcons", "NeutralControls" })
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                { Source = new Uri($"/DesktopOrganizer.App;component/Themes/{name}.xaml", UriKind.Relative) });
+    }
+
     private sealed class ProbeStore(Fence fence) : IFenceStore
     {
         public FenceLoadResult Load() => new([fence]);

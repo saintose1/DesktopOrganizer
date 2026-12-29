@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -21,9 +20,7 @@ internal static class RenderingSmoke
     public static int Run(bool showDesktop = true)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }; var result = 1;
-        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/DesktopOrganizer.App;component/Themes/GraphiteDark.xaml", UriKind.Relative) });
-        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/DesktopOrganizer.App;component/Themes/NeutralIcons.xaml", UriKind.Relative) });
-        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/DesktopOrganizer.App;component/Themes/NeutralControls.xaml", UriKind.Relative) });
+        Program.LoadResources(app);
         app.Dispatcher.InvokeAsync(async () =>
         {
             try { await Scenario(showDesktop); result = 0; }
@@ -42,7 +39,7 @@ internal static class RenderingSmoke
         var initial = await reader.ReadAsync();
         if (!initial.Connected || !initial.CanPosition || initial.Error is not null) throw new InvalidOperationException(initial.Error ?? "No Explorer.");
         var originalTargets = initial.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray();
-        File.WriteAllText(Path.Combine(directory, "original-positions.json"), JsonSerializer.Serialize(originalTargets));
+        DesktopDiagnostics.SavePositions(Path.Combine(directory, "original-positions.json"), initial);
         var desktopDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         if (!Directory.Exists(desktopDirectory)) throw new InvalidOperationException("Desktop directory unavailable.");
         var prefix = "DesktopOrganizer-probe-render-" + Guid.NewGuid().ToString("N") + "-";
@@ -57,6 +54,7 @@ internal static class RenderingSmoke
             }
             var ready = await ReadUntilAsync(reader, snapshot => snapshot.Icons.Count(icon => owned.Contains(icon.StableId)) == 12);
             var probes = ready.Icons.Where(icon => owned.Contains(icon.StableId)).ToArray();
+            if (!owned.SetEquals(probes.Select(p => p.StableId))) throw new InvalidOperationException("Incomplete fixture set.");
             await ExerciseAsync(showDesktop, directory, reader, ready.Metrics, probes);
         }
         finally
@@ -68,10 +66,10 @@ internal static class RenderingSmoke
             }
             var refreshed = await ReadUntilAsync(reader, snapshot => !snapshot.Icons.Any(icon => owned.Contains(icon.StableId)) &&
                 originalTargets.All(target => snapshot.Icons.Any(icon => FenceIconLayout.IdentityComparer.Equals(target.StableId, icon.StableId))));
-            if (!IconPlacement.AtTargets(refreshed, originalTargets)) throw new InvalidOperationException("Unexpected change to unrelated desktop positions.");
+            if (!DesktopDiagnostics.Unchanged(refreshed, originalTargets)) throw new InvalidOperationException("Unexpected change to unrelated desktop positions.");
             reader.Dispose(); // Verify after restoring any grid flags that the reader changed.
             using var verifier = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
-            await ReadUntilAsync(verifier, snapshot => IconPlacement.AtTargets(snapshot, originalTargets));
+            await ReadUntilAsync(verifier, snapshot => DesktopDiagnostics.Unchanged(snapshot, originalTargets));
             Console.WriteLine($"PASS: all {originalTargets.Length} original desktop item positions unchanged after fixture cleanup");
         }
     }
@@ -95,7 +93,7 @@ internal static class RenderingSmoke
         var settings = new SettingsViewModel(new ProbeStartup(), NullLogger<SettingsViewModel>.Instance, preferenceStore);
         using var desktop = new DesktopIntegrationService(host, new(), measurements, native,
             recoveryStore: new JsonIconRecoveryStore(directory, NullLogger<JsonIconRecoveryStore>.Instance), settings: settings);
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop, settings);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop, settings);
         var window = new MainWindow(vm); if (showDesktop) window.Show(); Application.Current.MainWindow = window;
         IReadOnlyList<DesktopArea> monitors = [];
         try
@@ -124,14 +122,11 @@ internal static class RenderingSmoke
             if ((await reader.ReadAsync()).Icons.Any(i => originalIconPositions[i.StableId] != i.Position))
                 throw new InvalidOperationException("Style-only updates moved real desktop icons.");
             Console.WriteLine("PASS: live appearance, three alignments, stable HWND; no real icon positions changed");
-            var notify = typeof(Win32DesktopHost).GetMethod("NotifyInteraction", BindingFlags.NonPublic | BindingFlags.Instance)!
-                .CreateDelegate<Action<FenceInteractionEventArgs>>(host);
-            var toggle = typeof(Win32DesktopHost).GetMethod("NotifyCollapse", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<Action<Fence>>(host);
-            var hover = typeof(Win32DesktopHost).GetMethod("NotifyVisualChanged", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<Action<Guid>>(host);
-            var reconcile = typeof(DesktopIntegrationService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            Action<FenceInteractionEventArgs> notify = host.NotifyInteraction;
+            Action<Fence> toggle = host.NotifyCollapse;
+            Action<Guid> hover = host.NotifyVisualChanged;
             var coordinator = desktop.IconCoordinator;
-            var animator = (FenceTransitionAnimator)typeof(DesktopIntegrationService).GetField("_animator", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(desktop)!;
-            var requestState = typeof(DesktopIntegrationService).GetMethod("RequestStateChange", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<Func<IReadOnlyList<Fence>, bool>>(desktop);
+            Func<IReadOnlyList<Fence>, bool> requestState = desktop.RequestStateChange;
             var animationBatches = 0;
             var animationReports = new List<object>();
             void CountBatch(long requestedAt, double elapsed) => animationBatches++;
@@ -183,12 +178,12 @@ internal static class RenderingSmoke
                 var elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
                 var headerHeight = (int)Math.Ceiling(FenceInteractionGeometry.HeaderHeight * host.GetScale(before));
                 if (desktop.IsPresentingTransition || vm.Fences[0].IsCollapsed != collapsed ||
-                    !heights.Any(h => h > headerHeight && h < normalHeight) || animationBatches < 2 || animationBatches > animator.LastMetrics.Frames ||
+                    !heights.Any(h => h > headerHeight && h < normalHeight) || animationBatches < 2 || animationBatches > desktop.LastMetrics.Frames ||
                     elapsed < (collapsed ? settings.CollapseAnimationSeconds : settings.ExpandAnimationSeconds))
                     throw new InvalidOperationException("Animated transition failed shared-frame geometry, duration or commit checks.");
                 var batches = native.PositionCounters.Batches - counters.Batches;
                 var redraws = native.PositionCounters.RedrawCompletions - counters.RedrawCompletions;
-                if (batches < 2 || batches > animator.LastMetrics.Frames || redraws != 1)
+                if (batches < 2 || batches > desktop.LastMetrics.Frames || redraws != 1)
                     throw new InvalidOperationException("Animation violated one bulk per frame / one final Shell completion.");
                 if (collapsed && !(shellCompletionHeight > headerHeight))
                     throw new InvalidOperationException("Icon hide waited until after the collapsed Fence presentation.");
@@ -196,8 +191,8 @@ internal static class RenderingSmoke
                     throw new InvalidOperationException("The first real Explorer item did not slide through two visible positions before settling.");
                 await WaitPositions(desired);
                 if (DesktopDiagnostics.IconRegion(host.Handles!) != originalRegion) throw new InvalidOperationException("Animation modified the Explorer window region.");
-                animationReports.Add(new { iconCount, seconds, collapsed, observed = elapsed, animator.LastMetrics, bulkUpdates = batches, shellCompletions = redraws, shellCompletionHeight });
-                Console.WriteLine($"PASS: coupled {(collapsed ? "collapse" : "expand")}: icons={iconCount}; duration={seconds:F2}s; observed={elapsed:F3}s; cadence={animator.LastMetrics.Fps:F1}fps; interval avg/max={animator.LastMetrics.AverageIntervalMs:F2}/{animator.LastMetrics.MaximumIntervalMs:F2}ms; coalesced={animator.LastMetrics.CoalescedFrames}; frames={animator.LastMetrics.Frames}; bulk/Shell commits={batches}/{redraws}; Explorer region unchanged throughout; stable HWND; normal Height unchanged");
+                animationReports.Add(new { iconCount, seconds, collapsed, observed = elapsed, desktop.LastMetrics, bulkUpdates = batches, shellCompletions = redraws, shellCompletionHeight });
+                Console.WriteLine($"PASS: coupled {(collapsed ? "collapse" : "expand")}: icons={iconCount}; duration={seconds:F2}s; observed={elapsed:F3}s; cadence={desktop.LastMetrics.Fps:F1}fps; interval avg/max={desktop.LastMetrics.AverageIntervalMs:F2}/{desktop.LastMetrics.MaximumIntervalMs:F2}ms; coalesced={desktop.LastMetrics.CoalescedFrames}; frames={desktop.LastMetrics.Frames}; bulk/Shell commits={batches}/{redraws}; Explorer region unchanged throughout; stable HWND; normal Height unchanged");
             }
             }
             coordinator.FramePresented -= CountBatch;
@@ -219,7 +214,7 @@ internal static class RenderingSmoke
             {
                 if (!verifyOverlap || !desktop.IsPresentingTransition) return;
                 var beforeBounds = DesktopDiagnostics.Inspect(host.Handles!).Single(s => s.Caption.EndsWith("Rendering probe", StringComparison.Ordinal)).Bounds;
-                hover(vm.Fences[0].Id); reconcile.Invoke(desktop, [false]);
+                hover(vm.Fences[0].Id); desktop.Reconcile(discover: false);
                 var surface = DesktopDiagnostics.Inspect(host.Handles!).Single(s => s.Caption.EndsWith("Rendering probe", StringComparison.Ordinal));
                 if (surface.Bounds != beforeBounds) throw new InvalidOperationException("Hover/timer reverted an in-flight animated hide/show presentation.");
                 protectedTransitions++;
@@ -288,12 +283,12 @@ internal static class RenderingSmoke
                 recoveryStore: new JsonIconRecoveryStore(directory, NullLogger<JsonIconRecoveryStore>.Instance),
                 settings: new SettingsViewModel(new ProbeStartup(), NullLogger<SettingsViewModel>.Instance, preferenceStore)))
             {
-                var restarted = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, restartedDesktop);
+                using var restarted = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, restartedDesktop);
                 restartedDesktop.Start(); await Task.Delay(300);
                 await WaitPositions(restarted.Fences[0]); Capture("restart-collapsed");
                 if (!restarted.Fences[0].IsCollapsed || restarted.Fences[0].Icons.Length != 10) throw new InvalidOperationException("Restart lost collapsed assignments.");
                 if (restarted.Fences[0].Appearance != styledAppearance) throw new InvalidOperationException("Restart lost appearance settings.");
-                var again = typeof(Win32DesktopHost).GetMethod("NotifyCollapse", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<Action<Fence>>(restartedHost);
+                Action<Fence> again = restartedHost.NotifyCollapse;
                 again(restarted.Fences[0]); await WaitPositions(restarted.Fences[0].ToggleCollapsed());
                 for (var wait = 0; restartedDesktop.IsPresentingTransition && wait < 300; wait++) await Task.Delay(1);
                 if (restarted.Fences[0].IsCollapsed) throw new InvalidOperationException("Expand after restart did not commit.");
@@ -325,7 +320,7 @@ internal static class RenderingSmoke
         }
         void Capture(string name, DesktopArea? captureArea = null)
         {
-            if (!showDesktop) return; // Background API verification must not capture or activate other apps.
+            if (!showDesktop || !Program.IncludeImages) return; // Background API verification must not capture or activate other apps.
             var area = captureArea ?? new(550, 70, 1400, 1100);
             var pixels = DesktopDiagnostics.CaptureScreenArea(area);
             var bitmap = BitmapSource.Create(area.Width, area.Height, 96, 96, PixelFormats.Bgr32, null, pixels, area.Width * 4);
@@ -359,12 +354,13 @@ internal static class RenderingSmoke
             var message = formatter(state, error);
             if (state is IEnumerable<KeyValuePair<string, object?>> properties && properties.FirstOrDefault(p => p.Key == "Latency").Value is double latency)
             {
-                if (message.StartsWith("Collapse", StringComparison.Ordinal)) Collapse.Add(latency);
-                else Expand.Add(latency);
+                if (properties.FirstOrDefault(p => p.Key == "Collapsed").Value is not bool collapsed)
+                    throw new InvalidOperationException("Missing transition direction.");
+                (collapsed ? Collapse : Expand).Add(latency);
             }
             if (message.Contains("performance", StringComparison.OrdinalIgnoreCase)) Performance.Add(message);
             if (error is not null || message.Contains("latency", StringComparison.Ordinal) || message.Contains("performance", StringComparison.OrdinalIgnoreCase) || message.StartsWith("Fence animation", StringComparison.Ordinal))
-                Console.WriteLine(message + (error is null ? "" : " " + error));
+                Console.WriteLine(error is null ? message : DesktopOrganizer.Infrastructure.OperationalLogFormatter.Failure(error));
         }
     }
 }

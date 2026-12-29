@@ -155,7 +155,7 @@ public sealed class MainWindowViewModelTests
     {
         var store = new FakeStore();
         var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
         vm.CreateCommand.Execute(null);
         var original = vm.Fences[0];
         desktop.Gesture(original, InteractionPhase.Started);
@@ -180,7 +180,7 @@ public sealed class MainWindowViewModelTests
     {
         var store = new FakeStore();
         var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
         vm.CreateCommand.Execute(null);
         var original = vm.Fences[0];
         desktop.Gesture(original, InteractionPhase.Started);
@@ -200,12 +200,12 @@ public sealed class MainWindowViewModelTests
         var original = new Fence(Guid.NewGuid(), "Work", 120, 80, 450, 350);
         var store = new FakeStore { Result = new([original]) };
         var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
         desktop.Gesture(original, InteractionPhase.Started);
         desktop.Gesture(original, InteractionPhase.Completed);
         Assert.Equal(0, store.SaveCount);
         var readOnlyDesktop = new RecordingDesktop();
-        var readOnly = new MainWindowViewModel(new FakeStore { Result = new([original], "Locked", false) },
+        using var readOnly = new MainWindowViewModel(new FakeStore { Result = new([original], "Locked", false) },
             NullLogger<MainWindowViewModel>.Instance, readOnlyDesktop);
         Assert.False(readOnlyDesktop.Enabled);
         readOnlyDesktop.Gesture(original, InteractionPhase.Started);
@@ -220,7 +220,7 @@ public sealed class MainWindowViewModelTests
         using var directory = new TestDirectory();
         var store = new JsonFenceStore(directory.DirectoryPath, NullLogger<JsonFenceStore>.Instance);
         var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
         vm.CreateCommand.Execute(null);
         var original = vm.Fences[0];
         desktop.Gesture(original, InteractionPhase.Started);
@@ -228,7 +228,8 @@ public sealed class MainWindowViewModelTests
         desktop.Gesture(vm.Fences[0], InteractionPhase.Completed);
         vm.Name = "Renamed";
         vm.ApplyCommand.Execute(null);
-        var restored = Assert.Single(ViewModel(store).Fences);
+        using var reloaded = ViewModel(store);
+        var restored = Assert.Single(reloaded.Fences);
         Assert.True(restored.IsCollapsed);
         Assert.Equal(350, restored.Height);
         Assert.Equal(320, restored.X);
@@ -242,7 +243,7 @@ public sealed class MainWindowViewModelTests
     {
         var store = new FakeStore();
         var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
         Assert.Empty(desktop.Last);
         vm.CreateCommand.Execute(null);
         Assert.Single(desktop.Last);
@@ -264,7 +265,7 @@ public sealed class MainWindowViewModelTests
     public void DesktopStatusFollowsConnectionNotifications()
     {
         var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(new FakeStore(), NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(new FakeStore(), NullLogger<MainWindowViewModel>.Instance, desktop);
         var changes = new List<string?>();
         vm.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
         desktop.Change(new(true, 2, "Host=0x1234"));
@@ -282,7 +283,7 @@ public sealed class MainWindowViewModelTests
     public void AssignmentCommitsAtomicallyOrKeepsPreviousStateOnWriteFailure(bool failSave)
     {
         var store = new FakeStore(); var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
         vm.CreateCommand.Execute(null);
         var original = vm.Fences[0];
         var assigned = original.WithIcons([new DesktopIconAssignment(@"C:\Desktop\A.lnk", "A", 45, 66)]);
@@ -298,7 +299,7 @@ public sealed class MainWindowViewModelTests
     public void RenameAndBoundsEditingPreserveAssignments()
     {
         var store = new FakeStore(); var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
         vm.CreateCommand.Execute(null);
         var assignments = new[] { new DesktopIconAssignment("A", "A", 45, 66) };
         Assert.True(desktop.Assign([vm.Fences[0].WithIcons(assignments)]));
@@ -313,7 +314,7 @@ public sealed class MainWindowViewModelTests
     public void AssignmentCannotCommitDuringActiveGestureOrChangeFenceIdentities()
     {
         var store = new FakeStore(); var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
         vm.CreateCommand.Execute(null);
         var original = vm.Fences[0];
         Assert.False(desktop.Assign([]));
@@ -329,7 +330,7 @@ public sealed class MainWindowViewModelTests
     public void DesktopPreviewPreservesNameWhenListBoxTemporarilyClearsSelection()
     {
         var store = new FakeStore(); var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
         vm.CreateCommand.Execute(null);
         var original = vm.Fences[0];
         ((System.Collections.Specialized.INotifyCollectionChanged)vm.Fences).CollectionChanged += (_, _) => vm.SelectedFence = null;
@@ -372,7 +373,7 @@ public sealed class MainWindowViewModelTests
     public void NativeVisualTransitionBlocksConflictingEditorCommandsButCanCommitItsResult()
     {
         var store = new FakeStore(); var desktop = new RecordingDesktop();
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop);
         vm.CreateCommand.Execute(null); var original = vm.Fences[0];
         desktop.Transition(true);
         Assert.False(vm.CanEdit); Assert.False(vm.CreateCommand.CanExecute(null));
@@ -388,7 +389,7 @@ public sealed class MainWindowViewModelTests
     {
         using var directory = new TestDirectory();
         var store = new JsonFenceStore(directory.DirectoryPath, NullLogger<JsonFenceStore>.Instance);
-        var vm = ViewModel(store);
+        using var vm = ViewModel(store);
         Assert.False(vm.ApplyCommand.CanExecute(null));
         Assert.False(vm.DeleteCommand.CanExecute(null));
         vm.CreateCommand.Execute(null);
@@ -404,11 +405,12 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(expected, vm.SelectedFence);
         vm.SelectedFence = vm.Fences[0];
         vm.DeleteCommand.Execute(null);
-        var restarted = ViewModel(new JsonFenceStore(directory.DirectoryPath, NullLogger<JsonFenceStore>.Instance));
+        using var restarted = ViewModel(new JsonFenceStore(directory.DirectoryPath, NullLogger<JsonFenceStore>.Instance));
         Assert.Equal(expected, Assert.Single(restarted.Fences));
         Assert.Equal(expected, restarted.SelectedFence);
         restarted.DeleteCommand.Execute(null);
-        Assert.Empty(ViewModel(store).Fences);
+        using var empty = ViewModel(store);
+        Assert.Empty(empty.Fences);
         Assert.Null(restarted.SelectedFence);
         Assert.False(restarted.DeleteCommand.CanExecute(null));
     }
@@ -422,7 +424,7 @@ public sealed class MainWindowViewModelTests
     public void InvalidDraftDoesNotChangeOrSaveState(string name, string x, string width, string height)
     {
         var store = new FakeStore();
-        var vm = ViewModel(store);
+        using var vm = ViewModel(store);
         vm.CreateCommand.Execute(null);
         var original = vm.SelectedFence;
         vm.Name = name; vm.X = x; vm.Width = width; vm.Height = height;
@@ -439,7 +441,7 @@ public sealed class MainWindowViewModelTests
     public void WriteFailureKeepsExistingStateAndShowsError(string command)
     {
         var store = new FakeStore();
-        var vm = ViewModel(store);
+        using var vm = ViewModel(store);
         vm.CreateCommand.Execute(null);
         var original = vm.SelectedFence;
         store.FailSave = true;
@@ -458,7 +460,7 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public void ReadFailureDisablesAllMutationCommands()
     {
-        var vm = ViewModel(new FakeStore { Result = new FenceLoadResult([], "Cannot read", false) });
+        using var vm = ViewModel(new FakeStore { Result = new FenceLoadResult([], "Cannot read", false) });
         Assert.True(vm.HasLoadWarning);
         Assert.False(vm.CreateCommand.CanExecute(null));
         vm.CreateCommand.Execute(null);
@@ -468,7 +470,7 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public void CorruptionWarningDoesNotPreventCreatingNewGroups()
     {
-        var vm = ViewModel(new FakeStore { Result = new FenceLoadResult([], "Recovered") });
+        using var vm = ViewModel(new FakeStore { Result = new FenceLoadResult([], "Recovered") });
         Assert.True(vm.HasLoadWarning);
         vm.CreateCommand.Execute(null);
         Assert.Single(vm.Fences);
@@ -477,7 +479,7 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public void SelectionUpdatesEditorAndCommandAvailability()
     {
-        var vm = ViewModel(new FakeStore());
+        using var vm = ViewModel(new FakeStore());
         var changes = new List<string?>();
         var commandChanges = 0;
         vm.PropertyChanged += (_, args) => changes.Add(args.PropertyName);

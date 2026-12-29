@@ -139,7 +139,23 @@ internal static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] internal static extern nint CreateWindowEx(uint extendedStyle, string className, string title, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint parameter);
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool DestroyWindow(nint window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern nint DefWindowProc(nint window, uint message, nint wParam, nint lParam);
-    [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [ThreadStatic] private static long _positionCount;
+    [ThreadStatic] private static long _positionTicks;
+    internal static (long Count, double Milliseconds) PositionCalls =>
+        (_positionCount, _positionTicks * 1000d / System.Diagnostics.Stopwatch.Frequency);
+
+    internal static bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags)
+    {
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool result = SetWindowPosNative(window, after, x, y, width, height, flags);
+        _positionTicks += System.Diagnostics.Stopwatch.GetTimestamp() - start;
+        _positionCount++;
+        return result;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowPos", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPosNative(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool UpdateLayeredWindow(nint window, nint destinationDc, ref Point destination, ref Size size, nint sourceDc, ref Point source, uint colorKey, ref Blend blend, uint flags);
     [DllImport("gdi32.dll", SetLastError = true)] internal static extern nint CreateCompatibleDC(nint dc);
     [DllImport("gdi32.dll", SetLastError = true)] internal static extern nint CreateDIBSection(nint dc, ref BitmapInfo info, uint usage, out nint bits, nint section, uint offset);

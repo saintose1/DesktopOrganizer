@@ -22,6 +22,8 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private readonly DispatcherTimer _hoverTimer;
     private readonly SettingsViewModel? _settings;
     private readonly FenceTransitionAnimator _animator = new();
+    internal AnimationFrameMetrics LastMetrics => _animator.LastMetrics;
+    internal long HeaderRasterizations => _renderer.HeaderRasterizations;
     private (Guid Id, double Height)? _animatedHeight;
     private readonly Dictionary<Guid, FenceHoverState> _hoverStates = [];
     private TimeSpan? _scheduledHoverDeadline;
@@ -190,7 +192,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         var recovered = _fences.Select(f => FenceInteractionGeometry.Project(f, _host.GetScale(f), areas, fit: true)).ToArray();
         RequestStateChange(recovered, reposition: true);
     }
-    private bool RequestStateChange(IReadOnlyList<Fence> fences) => RequestStateChange(fences, reposition: false);
+    internal bool RequestStateChange(IReadOnlyList<Fence> fences) => RequestStateChange(fences, reposition: false);
     private bool RequestStateChange(IReadOnlyList<Fence> fences, bool reposition)
     {
         var request = new FenceStateChangeRequest(fences.Select(f =>
@@ -454,8 +456,8 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             }, async () =>
             {
 #if DEBUG
-                _logger.LogInformation("{Action} visual latency: {Latency:F3}ms; icons={Count}; native positioning + damaged-region paint; persistence excluded",
-                    next.IsCollapsed ? "Collapse hide" : "Expand restore", Stopwatch.GetElapsedTime(started, visualCompletedAt).TotalMilliseconds, next.Icons.Length);
+                _logger.LogInformation("Collapsed={Collapsed} visual latency: {Latency:F3}ms; icons={Count}; native positioning + damaged-region paint; persistence excluded",
+                    next.IsCollapsed, Stopwatch.GetElapsedTime(started, visualCompletedAt).TotalMilliseconds, next.Icons.Length);
 #endif
                 if (_icons is not null) await _icons.VerifyTransitionAsync(next);
                 await Dispatcher.Yield(DispatcherPriority.Background); // Present first; disk writes are outside the visual critical path.
@@ -556,7 +558,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
                     firstGeometryAt == 0 ? (double?)null : Stopwatch.GetElapsedTime(clockStarted, firstGeometryAt).TotalMilliseconds,
                     firstGeometryAt == 0 ? (double?)null : Stopwatch.GetElapsedTime(preparationStarted, firstGeometryAt).TotalMilliseconds,
                     iconAnimation is not null);
-                _logger.LogInformation("Fence animation {Direction}: clock=DWM presentation; duration={Duration:F2}s; frames={Frames}; fps={Fps:F1}; interval avg/max={Average:F2}/{Maximum:F2}ms; coalesced={Coalesced}; estimated missed cadence={Missed}; geometry updates={GeometryUpdates}; ULW={UlwCount}; ULW total={UlwTime:F3}ms; region total={RegionTime:F3}ms; explicit SetWindowPos=0 calls/0ms; Explorer redraws during frames={FrameRedraws}, whole transition={Redraws}; DIB allocations prepared/frame={PreparedAllocations}/{FrameAllocations}; WPF header rasterizations prepared/frame={PreparedRasterizations}/{FrameRasterizations}",
+                _logger.LogInformation("Fence animation {Direction}: clock=DWM presentation; duration={Duration:F2}s; frames={Frames}; fps={Fps:F1}; interval avg/max={Average:F2}/{Maximum:F2}ms; coalesced={Coalesced}; estimated missed cadence={Missed}; geometry updates={GeometryUpdates}; ULW={UlwCount}; ULW total={UlwTime:F3}ms; region total={RegionTime:F3}ms; Explorer redraws during frames={FrameRedraws}, whole transition={Redraws}; DIB allocations prepared/frame={PreparedAllocations}/{FrameAllocations}; WPF header rasterizations prepared/frame={PreparedRasterizations}/{FrameRasterizations}",
                     target.IsCollapsed ? "collapse" : "expand", seconds, metrics.Frames, metrics.Fps, metrics.AverageIntervalMs, metrics.MaximumIntervalMs,
                     metrics.CoalescedFrames, metrics.EstimatedMissedCadenceFrames, _host.HeightGeometryUpdates - regions, _host.BitmapPresentCount - presents,
                     _host.LayeredUpdateMilliseconds - ulw, _host.HeightRegionMilliseconds - regionTime, _host.RepaintCount - frameRepaints,
@@ -624,7 +626,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         _host.Update(fence, layout.Value, scale, repaint ? _renderer.Render(fence, layout.Value, scale, hover) : null, thumb);
         _rendered[fence.Id] = state;
     }
-    private void Reconcile(bool discover = true)
+    internal void Reconcile(bool discover = true)
     {
         if (_reconciling || _disposed || _phase != PresentationPhase.Idle) return;
         _reconciling = true;

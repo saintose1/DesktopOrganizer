@@ -59,6 +59,16 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           dotnet test DesktopOrganizer.sln --artifacts-path ./artifacts/astra -c $env:CONFIG --no-build
           if ($LASTEXITCODE) { exit 1 }
+          $configDir = $env:CONFIG.ToLowerInvariant()
+          $diagnostics = "artifacts/astra/bin/DesktopOrganizer.Diagnostics/$configDir/DesktopOrganizer.Diagnostics.dll"
+          dotnet $diagnostics --self-test
+          if ($LASTEXITCODE) { exit 1 }
+          foreach ($case in 'missing-ack', 'partial', 'unsupported', 'unknown') {
+            dotnet $diagnostics --self-test $case
+            if ($LASTEXITCODE -ne 1) { throw "Expected diagnostic refusal for $case" }
+          }
+          dotnet "artifacts/astra/bin/DesktopOrganizer.Benchmarks/$configDir/DesktopOrganizer.Benchmarks.dll" --ui-self-test
+          if ($LASTEXITCODE) { exit 1 }
           $dll = "artifacts/astra/bin/DesktopOrganizer.App/$($env:CONFIG.ToLowerInvariant())/DesktopOrganizer.ShellHook.dll"
           ./scripts/Test-NativeFailures.ps1 -Dll $dll -Tool $env:TOOL
       - name: Check portable and installer

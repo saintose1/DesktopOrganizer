@@ -307,6 +307,9 @@ public sealed unsafe class ShellHookBridge : IDisposable
             Volatile.Read(ref _state->HitTestsFiltered)) { QuickHideAttempts = Volatile.Read(ref _state->QuickHideAttempts) };
     }
 
+    internal static bool ConfirmsDetach(ulong session, bool returned, uint attached, ulong ack) =>
+        session != 0 && returned && attached == 0 && ack != 0 && ack == ~session;
+
     public void Detach()
     {
         if (_state is not null) Volatile.Write(ref _state->Active, 0);
@@ -315,8 +318,8 @@ public sealed unsafe class ShellHookBridge : IDisposable
             try
             {
                 DetachConfirmed = _state is not null && Volatile.Read(ref _state->Attached) != 0 &&
-                    _detachFn(handles.DefView, _session) != 0 && Volatile.Read(ref _state->Attached) == 0 &&
-                    Volatile.Read(ref _state->AckSession) == ~_session;
+                    ConfirmsDetach(_session, _detachFn(handles.DefView, _session) != 0,
+                        Volatile.Read(ref _state->Attached), Volatile.Read(ref _state->AckSession));
             }
             catch (Exception error) { _logger.LogDebug(error, "ShellHook DO_Detach interrupted"); }
         }

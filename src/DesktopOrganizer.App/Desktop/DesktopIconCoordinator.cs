@@ -132,7 +132,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             else QueueAll();
         }
     }
-    private void OnExplorerPointer(ExplorerPointerEvent input)
+    internal void OnExplorerPointer(ExplorerPointerEvent input)
     {
         if (_disposed || IsStopping) return;
         if (input.Phase == ExplorerPointerPhase.Pressed)

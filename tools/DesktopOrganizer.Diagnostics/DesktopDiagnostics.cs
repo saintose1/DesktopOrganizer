@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.IO;
+using System.Text.Json;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -26,6 +27,26 @@ public static class DesktopDiagnostics
             ChildCount = surfaces.Count(surface => surface.Child)
         });
 
+    internal static bool SupportsConcealment(bool native, bool files) => native || files;
+
+    internal static int SelfTest(string[] args)
+    {
+        var valid = ShellHookBridge.ConfirmsDetach(7, true, 0, ~7UL);
+        var invalid = ShellHookBridge.ConfirmsDetach(7, true, 0, 0);
+        var partial = Complete(new(true, true, [], default, "partial"));
+        var unsupported = SupportsConcealment(false, false);
+        var result = args switch
+        {
+            ["--self-test"] => valid && !invalid && !partial && !unsupported,
+            ["--self-test", "missing-ack"] => invalid,
+            ["--self-test", "partial"] => partial,
+            ["--self-test", "unsupported"] => unsupported,
+            _ => false
+        };
+        Console.WriteLine(result ? "PASS: offline diagnostics." : "FAIL: missing acknowledgement, incomplete inventory or unsupported backend/command.");
+        return result ? 0 : 1;
+    }
+
     internal static bool AllowSmoke(ref string[] args)
     {
         if (args.Length == 0 || args[0] != "--isolated-session")
@@ -48,18 +69,43 @@ public static class DesktopDiagnostics
         return true;
     }
 
-    internal static void SavePositions(string path, DesktopIconSnapshot snapshot)
+    private sealed record PositionFile(bool Complete, int Count, DesktopIconTarget[] Positions);
+
+    internal static DesktopIconTarget[] LoadPositions(string path)
     {
-        if (!snapshot.Connected || snapshot.Error is not null ||
-            snapshot.Icons.Any(i => string.IsNullOrWhiteSpace(i.StableId)) ||
-            snapshot.Icons.Select(i => i.StableId).Distinct(FenceIconLayout.IdentityComparer).Count() != snapshot.Icons.Count)
-            throw new InvalidDataException("A complete, unambiguous desktop inventory is required.");
+        using var stream = File.OpenRead(path);
+        using var data = JsonDocument.Parse(stream);
+        var root = data.RootElement;
+        var positions = root.ValueKind == JsonValueKind.Array
+            ? root.Deserialize<DesktopIconTarget[]>() // legacy local backups
+            : root.Deserialize<PositionFile>() is { Complete: true, Positions: { } items } doc && doc.Count == items.Length ? items : null;
+        if (positions == null || positions.Any(i => string.IsNullOrWhiteSpace(i.StableId) ||
+            !double.IsFinite(i.Position.X) || !double.IsFinite(i.Position.Y)) ||
+            positions.Select(i => i.StableId).Distinct(FenceIconLayout.IdentityComparer).Count() != positions.Length)
+            throw new InvalidDataException("Incomplete position backup.");
+        return positions;
+    }
+
+    internal static bool Complete(DesktopIconSnapshot snapshot) =>
+        snapshot.Connected && !snapshot.Retryable && snapshot.Error is null &&
+        snapshot.Icons.All(i => !string.IsNullOrWhiteSpace(i.StableId) && double.IsFinite(i.Position.X) && double.IsFinite(i.Position.Y)) &&
+        snapshot.Icons.Select(i => i.StableId).Distinct(FenceIconLayout.IdentityComparer).Count() == snapshot.Icons.Count;
+
+    internal static bool Unchanged(DesktopIconSnapshot after, IReadOnlyList<DesktopIconTarget> before) =>
+        Complete(after) && after.Icons.Count == before.Count && IconPlacement.AtTargets(after, before);
+
+    internal static void SavePositions(string path, DesktopIconSnapshot snapshot, IReadOnlySet<string>? ids = null)
+    {
+        if (!Complete(snapshot)) throw new InvalidDataException("A complete, unambiguous desktop inventory is required.");
+        var positions = snapshot.Icons.Where(i => ids == null || ids.Contains(i.StableId))
+            .Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray();
+        if (ids != null && positions.Length != ids.Count) throw new InvalidDataException("Assigned icons are missing.");
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                System.Text.Json.JsonSerializer.Serialize(stream, snapshot.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position)));
+                JsonSerializer.Serialize(stream, new PositionFile(true, positions.Length, positions));
                 stream.Flush(true);
             }
             File.Move(temporary, path, overwrite: true);

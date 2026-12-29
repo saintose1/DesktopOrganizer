@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -19,9 +18,7 @@ internal static class DesktopSmoke
     public static int Run()
     {
         var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        application.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/DesktopOrganizer.App;component/Themes/GraphiteDark.xaml", UriKind.Relative) });
-        application.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/DesktopOrganizer.App;component/Themes/NeutralIcons.xaml", UriKind.Relative) });
-        application.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/DesktopOrganizer.App;component/Themes/NeutralControls.xaml", UriKind.Relative) });
+        Program.LoadResources(application);
         var exit = 1;
         application.Dispatcher.InvokeAsync(async () =>
         {
@@ -49,6 +46,7 @@ internal static class DesktopSmoke
         DesktopIntegrationService? desktop = null;
         DesktopIconService? icons = null;
         MainWindow? window = null;
+        MainWindowViewModel? vm = null;
         try
         {
             for (var index = 0; index < 3; index++)
@@ -59,9 +57,10 @@ internal static class DesktopSmoke
             }
             var snapshot = await ExplorerStabilitySmoke.Healthy(native, s => s.Icons.Count(i => owned.Contains(i.StableId)) == owned.Count);
             var probes = snapshot.Icons.Where(i => owned.Contains(i.StableId)).ToArray();
+            Check(owned.SetEquals(probes.Select(item => item.StableId)), "All owned fixtures identified");
             var host = Host(); icons = Icons();
             desktop = Desktop(host, icons, directory);
-            var vm = ViewModel(store, desktop);
+            vm = ViewModel(store, desktop);
             window = new MainWindow(vm); window.Show();
             SetApplicationWindow(window);
             vm.CreateCommand.Execute(null);
@@ -91,8 +90,7 @@ internal static class DesktopSmoke
             Console.WriteLine($"Body hit: {body}; Header hit: {header}");
             Check((body.Contains("SysListView32") || body.Contains("SHELLDLL_DefView")) && header.Contains("DesktopOrganizer.FenceSurface"), "Content input reaches Explorer; header reaches own HWND");
 
-            var notify = typeof(Win32DesktopHost).GetMethod("NotifyInteraction", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .CreateDelegate<Action<FenceInteractionEventArgs>>(host);
+            Action<FenceInteractionEventArgs> notify = host.NotifyInteraction;
             vm.SelectedFence = vm.Fences[0];
             var before = File.ReadAllText(store.FilePath);
             var original = vm.Fences[0];
@@ -123,7 +121,7 @@ internal static class DesktopSmoke
             await CheckPositions(native, vm.Fences[0]);
 
             original = vm.Fences[0];
-            var toggle = typeof(Win32DesktopHost).GetMethod("NotifyCollapse", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<Action<Fence>>(host);
+            Action<Fence> toggle = host.NotifyCollapse;
             toggle(original);
             await Wait(() => vm.Fences[0].IsCollapsed && !desktop.IsPresentingTransition);
             Check(vm.Fences[0].IsCollapsed && vm.Fences[0].Height == original.Height, "Collapse preserved normal height");
@@ -142,7 +140,7 @@ internal static class DesktopSmoke
                 "Graceful exit preserves persisted collapse and assignments");
             Check(new JsonIconRecoveryStore(directory, NullLogger<JsonIconRecoveryStore>.Instance).Load().Count == 0,
                 "Return journal cleared only after verified icon restoration");
-            desktop.Dispose(); desktop = null; icons.Dispose(); icons = null; window.Close(); window = null;
+            vm.Dispose(); vm = null; desktop.Dispose(); desktop = null; icons.Dispose(); icons = null; window.Close(); window = null;
             native.Dispose(); // Restore grid before reconnect to exercise first-position folder-flag changes.
             using var restartedReader = Icons();
             host = Host(); icons = Icons(); desktop = Desktop(host, icons, directory);
@@ -153,9 +151,9 @@ internal static class DesktopSmoke
             await Wait(() => coordinator.InventoryReady && coordinator.ContainsIcons(owned));
             await WaitPositions(restartedReader, vm.Fences[0], host);
             Check(vm.Fences[0].Icons.Length == 3 && vm.Fences[0].Width == minimumWidth && vm.Fences[0].IsCollapsed, "Fresh desktop service restored collapsed state; real icons stayed parked");
-            notify = typeof(Win32DesktopHost).GetMethod("NotifyInteraction", BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action<FenceInteractionEventArgs>>(host);
+            notify = host.NotifyInteraction;
             original = vm.Fences[0];
-            toggle = typeof(Win32DesktopHost).GetMethod("NotifyCollapse", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<Action<Fence>>(host);
+            toggle = host.NotifyCollapse;
             toggle(original);
             await Wait(() => !vm.Fences[0].IsCollapsed && !desktop.IsPresentingTransition);
             await WaitPositions(restartedReader, vm.Fences[0], host);
@@ -174,7 +172,7 @@ internal static class DesktopSmoke
         }
         finally
         {
-            try { desktop?.Dispose(); icons?.Dispose(); window?.Close(); }
+            try { vm?.Dispose(); desktop?.Dispose(); icons?.Dispose(); window?.Close(); }
             finally
             {
                 foreach (var path in owned)
@@ -185,7 +183,7 @@ internal static class DesktopSmoke
             }
             using var verifier = Icons();
             var after = await ExplorerStabilitySmoke.Healthy(verifier, s => s.Icons.All(i => !owned.Contains(i.StableId)));
-            Check(IconPlacement.AtTargets(after, initial.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray()),
+            Check(DesktopDiagnostics.Unchanged(after, initial.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray()),
                 "Original desktop positions unchanged after cleanup");
         }
     }
@@ -195,8 +193,7 @@ internal static class DesktopSmoke
     {
         // Contract/API replay with actual item identities, not real selection, input or OLE.
         // Programmatic Shell motion alone must no longer infer individual item assignments.
-        var notify = typeof(DesktopIconCoordinator).GetMethod("OnExplorerPointer", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .CreateDelegate<Action<ExplorerPointerEvent>>(coordinator);
+        Action<ExplorerPointerEvent> notify = coordinator.OnExplorerPointer;
         var selection = new DesktopSelection(source.Select(i => i.StableId).ToArray(), source[0].StableId)
             { InitialPositions = source.Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray() };
         notify(new(ExplorerPointerPhase.Pressed, source[0].Position, false, true) { SelectionSnapshot = Task.FromResult(selection) });
@@ -245,6 +242,7 @@ internal static class DesktopSmoke
     }
     private static void Capture(Win32DesktopHost host, string directory, string label)
     {
+        if (!Program.IncludeImages) return;
         host.FlushPainting();
         var surface = DesktopDiagnostics.Inspect(host.Handles!).Single(s => s.Caption.EndsWith("Explorer icons probe", StringComparison.Ordinal));
         var area = surface.Bounds;

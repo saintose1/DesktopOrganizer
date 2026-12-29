@@ -12,7 +12,7 @@ public sealed class UiIntegrationTests
     {
         using var directory = new TestDirectory();
         var store = new JsonFenceStore(directory.DirectoryPath, NullLogger<JsonFenceStore>.Instance);
-        var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance);
+        using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance);
         vm.CreateCommand.Execute(null);
         var id = vm.SelectedFence!.Id;
         vm.Name = "Edited across navigation";

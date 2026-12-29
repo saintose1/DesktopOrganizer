@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Windows.Threading;
 using DesktopOrganizer.App.Desktop;
 using DesktopOrganizer.Core.Desktop;
@@ -42,8 +41,7 @@ public sealed class ExplorerObservationTests
                     using var coordinator = new DesktopIconCoordinator(icons, host, NullLogger<DesktopIconCoordinator>.Instance, _ => throw new InvalidOperationException("No commit expected."));
                     coordinator.Start();
                     await icons.Started.Task.WaitAsync(TimeSpan.FromSeconds(10)); // cold JIT/WPF start on a busy machine
-                    var notify = typeof(DesktopIconCoordinator).GetMethod("OnExplorerPointer", BindingFlags.Instance | BindingFlags.NonPublic)!
-                        .CreateDelegate<Action<ExplorerPointerEvent>>(coordinator);
+                    Action<ExplorerPointerEvent> notify = coordinator.OnExplorerPointer;
                     notify(new(ExplorerPointerPhase.Pressed, new(10, 20), false, true)
                     { SelectionSnapshot = Task.FromResult(new DesktopSelection(["ordinary"], "ordinary")) });
                     Assert.True(icons.Token.IsCancellationRequested);

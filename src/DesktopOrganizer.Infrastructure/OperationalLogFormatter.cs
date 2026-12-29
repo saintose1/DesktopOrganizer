@@ -21,7 +21,7 @@ public sealed class OperationalLogFormatter : ITextFormatter
         "IconMean", "IconMax", "Repaints", "Presents", "Rate", "Coalesced", "Missed", "GeometryUpdates", "UlwCount",
         "UlwTime", "RegionTime", "FrameRedraws", "Redraws", "PreparedAllocations", "FrameAllocations",
         "PreparedRasterizations", "FrameRasterizations", "Megabytes", "Error", "Readiness", "Connected", "Retryable",
-        "Elapsed", "CanPosition", "AutoArrange", "Latency", "Pending", "SelectedCount", "Confirmed", "RestoredCount"
+        "Elapsed", "Collapsed", "CanPosition", "AutoArrange", "Latency", "Pending", "SelectedCount", "Confirmed", "RestoredCount"
     };
 
     public static string Failure(Exception error)

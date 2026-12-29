@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DesktopOrganizer.Tests;
 
+[Collection("Interface language")]
 public sealed class CleanupAndSafetyTests
 {
     [Theory]
@@ -47,7 +48,7 @@ public sealed class CleanupAndSafetyTests
         try
         {
             Texts.SetLanguage(Texts.Russian);
-            var vm = new MainWindowViewModel(new EmptyStore(), NullLogger<MainWindowViewModel>.Instance);
+            using var vm = new MainWindowViewModel(new EmptyStore(), NullLogger<MainWindowViewModel>.Instance);
             var notifications = 0;
             vm.PropertyChanged += (_, _) => notifications++;
             vm.Dispose();

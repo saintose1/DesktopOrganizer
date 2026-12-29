@@ -18,9 +18,11 @@ internal static class ParkingDropProbe
         var prefix = "DesktopOrganizer-probe-" + Guid.NewGuid().ToString("N");
         var owned = new List<string>();
         using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
+        var baseline = await Healthy(DesktopDiagnostics.Complete);
+        var originals = baseline.Icons.Select(i => new DesktopIconTarget(i.StableId, i.Position)).ToArray();
         try
         {
-            foreach (var kind in new[] { "negative", "positive" })
+            foreach (var kind in new[] { "negative", "positive", "drag" })
             {
                 var path = Path.Combine(desktop, prefix + "-" + kind + ".txt");
                 using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
@@ -33,7 +35,8 @@ internal static class ParkingDropProbe
                 new(owned[1], new(areas.Max(a => a.X + a.Width) + 8192, areas.Max(a => a.Y + a.Height) + 8192))];
             await icons.PositionAsync(targets);
             await Healthy(s => IconPlacement.AtTargets(s, targets));
-            Console.WriteLine("READY: two owned TXT fixtures parked negative/positive. Drag an ordinary desktop item once; user item positions are never written by this probe.");
+            var dragStart = (await Healthy(_ => true)).Icons.Single(i => i.StableId == owned[2]).Position;
+            Console.WriteLine("READY: two owned TXT fixtures parked negative/positive. Drag the owned -drag.txt item once; user item positions are never written by this probe.");
             var handles = new DesktopDiscovery(NullLogger<DesktopDiscovery>.Instance).Find() ?? throw new InvalidOperationException("No desktop.");
             var watch = Stopwatch.StartNew();
             var down = false; var moved = false; DesktopInputDiagnostic? press = null;
@@ -53,6 +56,7 @@ internal static class ParkingDropProbe
                     {
                         await Task.Delay(150);
                         var after = await Healthy(_ => true);
+                        if (after.Icons.Single(i => i.StableId == owned[2]).Position == dragStart) throw new InvalidOperationException("Expected drag fixture did not move.");
                         foreach (var target in targets)
                         {
                             var actual = after.Icons.Single(i => FenceIconLayout.IdentityComparer.Equals(i.StableId, target.StableId));
@@ -74,6 +78,9 @@ internal static class ParkingDropProbe
                     throw new InvalidOperationException("Refusing cleanup of an unowned file.");
                 File.Delete(path); DesktopDiagnostics.NotifySmokeItemChange(path, deleted: true);
             }
+            icons.Dispose();
+            using var verifier = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
+            await ExplorerStabilitySmoke.Healthy(verifier, after => DesktopDiagnostics.Unchanged(after, originals));
             Console.WriteLine("Owned fixtures removed; no user files deleted or user positions restored/reset.");
         }
         async Task<DesktopIconSnapshot> Healthy(Func<DesktopIconSnapshot, bool> ready)

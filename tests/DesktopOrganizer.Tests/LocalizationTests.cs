@@ -4,6 +4,9 @@ using DesktopOrganizer.Core.Localization;
 
 namespace DesktopOrganizer.Tests;
 
+[CollectionDefinition("Interface language", DisableParallelization = true)]
+public sealed class InterfaceLanguageCollection;
+
 [Collection("Interface language")]
 public sealed partial class LocalizationTests
 {
@@ -56,6 +59,7 @@ public sealed partial class LocalizationTests
     [Fact]
     public void SwitchingLanguageTranslatesAndFallsBack()
     {
+        var original = Texts.Language;
         try
         {
             Texts.SetLanguage(Texts.English);
@@ -65,7 +69,7 @@ public sealed partial class LocalizationTests
             Texts.SetLanguage(Texts.Russian);
             Assert.Equal("Выход", Texts.T("Выход"));
         }
-        finally { Texts.SetLanguage(Texts.Russian); }
+        finally { Texts.SetLanguage(original); }
     }
 
     [GeneratedRegex(@"Texts\.[TF]\(""((?:[^""\\]|\\.)*)""")]

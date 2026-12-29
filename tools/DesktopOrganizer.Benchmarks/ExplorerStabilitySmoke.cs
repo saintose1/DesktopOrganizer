@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
@@ -47,7 +46,7 @@ internal static class ExplorerStabilitySmoke
         using var native = Icons(diagnosticsPath, trace);
         var initial = await Healthy(native);
         var originals = initial.Icons.Select(icon => new DesktopIconTarget(icon.StableId, icon.Position)).ToArray();
-        File.WriteAllText(Path.Combine(directory, "original-positions.json"), JsonSerializer.Serialize(originals));
+        DesktopDiagnostics.SavePositions(Path.Combine(directory, "original-positions.json"), initial);
         var host = new Win32DesktopHost(new(new SmokeLogger<DesktopDiscovery>(diagnosticsPath)), new SmokeLogger<Win32DesktopHost>(diagnosticsPath),
             Path.Combine(directory, "desktop-presentation.json"));
         DesktopIntegrationService? desktop = null;
@@ -188,8 +187,7 @@ internal static class ExplorerStabilitySmoke
                 FenceIconLayout.Arrange(fences[1].WithIcons([fences[0].Icons[1]]), coordinator.Metrics, host.GetScale(fences[1]))];
             store.Save(fences.ToArray()); desktop.SetFences(fences); await Positions();
 
-            var toggle = typeof(Win32DesktopHost).GetMethod("NotifyCollapse", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .CreateDelegate<Action<Fence>>(host);
+            Action<Fence> toggle = host.NotifyCollapse;
             var neighbor = Find(await Healthy(native), paths[2])!;
             foreach (var collapsed in new[] { true, false })
             {
@@ -215,8 +213,7 @@ internal static class ExplorerStabilitySmoke
             var ordinary = Find(snapshot, ordinaryPath)!;
             var dropPoint = new DesktopPoint(area.X + area.Width - 180, area.Y + area.Height - 200);
             var counters = native.PositionCounters;
-            var notify = typeof(DesktopIconCoordinator).GetMethod("OnExplorerPointer", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .CreateDelegate<Action<ExplorerPointerEvent>>(coordinator);
+            Action<ExplorerPointerEvent> notify = coordinator.OnExplorerPointer;
             var selection = new DesktopSelection([ordinary.StableId], ordinary.StableId)
                 { InitialPositions = [new(ordinary.StableId, ordinary.Position)] };
             notify(new(ExplorerPointerPhase.Pressed, ordinary.Position, false, true) { SelectionSnapshot = Task.FromResult(selection) });
@@ -257,15 +254,15 @@ internal static class ExplorerStabilitySmoke
             var hadNativeHook = host.ShellHookAttached;
             await desktop.PrepareExitAsync(); desktop.Dispose(); desktop = null;
             await Capture("after-graceful-exit"); CompositionState("after-graceful-exit");
-            if (canConcealFixtures || hadNativeHook) await CheckConcealedGroupsAsync(fences[0], fences[1], ordinaryPath);
-            else Console.WriteLine("SKIP: neither ShellHook nor file concealment available for these fixtures.");
+            if (DesktopDiagnostics.SupportsConcealment(hadNativeHook, canConcealFixtures)) await CheckConcealedGroupsAsync(fences[0], fences[1], ordinaryPath);
+            else throw new NotSupportedException("No supported concealment backend for these fixtures.");
             Console.WriteLine("PASS: Shell/API smoke completed. This was not physical OLE, double-click, marquee, uninstall, hover or animation verification.");
             Console.WriteLine("Smoke evidence: " + directory);
         }
         catch (Exception error)
         {
             scenarioFailure = error;
-            try { File.AppendAllText(diagnosticsPath, "SCENARIO FAILURE: " + error + Environment.NewLine); }
+            try { File.AppendAllText(diagnosticsPath, "SCENARIO FAILURE: " + OperationalLogFormatter.Failure(error) + Environment.NewLine); }
             catch (IOException loggingError) { Console.Error.WriteLine("Diagnostic write warning: " + loggingError.Message); }
             throw;
         }
@@ -285,13 +282,13 @@ internal static class ExplorerStabilitySmoke
             await Attempt(async () =>
             {
                 using var verifier = Icons(diagnosticsPath);
-                Check(IconPlacement.AtTargets(await Healthy(verifier), originals), "All original user item positions unchanged after Shell grid cleanup");
+                Check(DesktopDiagnostics.Unchanged(await Healthy(verifier), originals), "All original user item positions unchanged after Shell grid cleanup");
             });
             await Attempt(() =>
             {
                 File.WriteAllText(Path.Combine(directory, "metrics.json"), JsonSerializer.Serialize(new
                 { RemovedEvents = removed.Count, RenameEvents = renamed.Count, WallpaperSamples = wallpaperSamples,
-                    ScenarioError = scenarioFailure?.Message, CleanupErrors = cleanupErrors.Select(error => error.Message).ToArray() }, new JsonSerializerOptions { WriteIndented = true }));
+                    ScenarioError = scenarioFailure == null ? null : OperationalLogFormatter.Failure(scenarioFailure), CleanupErrors = cleanupErrors.Select(OperationalLogFormatter.Failure).ToArray() }, new JsonSerializerOptions { WriteIndented = true }));
                 return Task.CompletedTask;
             });
             foreach (var error in cleanupErrors) Console.Error.WriteLine("CLEANUP WARNING: " + error.Message);
@@ -319,16 +316,14 @@ internal static class ExplorerStabilitySmoke
             };
             var hidden = groups.SelectMany(f => f.Icons).Select(icon => icon.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
             var coordinator = protection.IconCoordinator;
-            var notify = typeof(DesktopIconCoordinator).GetMethod("OnExplorerPointer", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .CreateDelegate<Action<ExplorerPointerEvent>>(coordinator);
+            Action<ExplorerPointerEvent> notify = coordinator.OnExplorerPointer;
             protection.SetFences(groups);
             protection.Start();
             try
             {
                 DesktopPoint? searchAnchor = null;
                 protection.SearchRequested += anchor => searchAnchor = anchor;
-                var animate = typeof(Win32DesktopHost).GetMethod("NotifyCollapse", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .CreateDelegate<Action<Fence>>(protectionHost);
+                Action<Fence> animate = protectionHost.NotifyCollapse;
                 animate(search);
                 Check(searchAnchor is not null && !protection.IsPresentingTransition && groups[2].IsCollapsed,
                     "The search Fence's native header action requests the search popup without expanding a group");
@@ -368,20 +363,17 @@ internal static class ExplorerStabilitySmoke
                 Check(IconPlacement.AtTargets(await Healthy(workspace),
                     IconPlacement.Targets(groups, protectionHost.GetMonitorAreas(), coordinator.Metrics, groups[0].Id)),
                     "Expanded group retained its final positions");
-                var catalog = new ProgramShortcutSearch();
-                var entry = catalog.Load().FirstOrDefault() ?? throw new InvalidOperationException("No Windows shortcut available to test search.");
-                ThemeManager.Apply("dark");
-        Application.Current.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/DesktopOrganizer.App;component/Themes/NeutralIcons.xaml", UriKind.Relative) });
-                Application.Current.Resources.MergedDictionaries.Add(new() { Source =
-                    new Uri("/DesktopOrganizer.App;component/Themes/NeutralControls.xaml", UriKind.Relative) });
-                var searchModel = new ProgramSearchViewModel(catalog) { Query = entry.Name };
+                var entry = new ProgramShortcut("Search fixture", "fixture.lnk");
+                var catalog = new ProgramShortcutSearch(_ => [entry]);
+                Program.LoadResources(Application.Current);
+                using var searchModel = new ProgramSearchViewModel(catalog) { Query = entry.Name };
                 var popup = new ProgramSearchWindow(searchModel, searchAnchor!.Value);
                 try
                 {
                     popup.Show();
                     await Wait(() => searchModel.Results.Any(result => result.Name == entry.Name));
                     Check(popup.IsVisible && popup.FindName("SearchBox") is System.Windows.Controls.TextBox &&
-                        searchModel.OpenCommand.CanExecute(null), "The real WPF search popup shows matching Windows shortcuts");
+                        searchModel.OpenCommand.CanExecute(null), "The real WPF search popup shows the injected fixture");
                 }
                 finally { if (popup.IsVisible) popup.Close(); }
             }
@@ -411,6 +403,7 @@ internal static class ExplorerStabilitySmoke
         async Task<double?> Capture(string label)
         {
             Check(ParentPresentation() == parentPresentation, label + " preserved Explorer parent layered attributes");
+            if (!Program.IncludeImages) return null;
             // Shell positions are synchronous, desktop composition is not. Sample a presented frame.
             var presented = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using (new DesktopCompositionClock().Subscribe(_ => presented.TrySetResult(), error => presented.TrySetException(error)))
@@ -474,8 +467,8 @@ internal static class ExplorerStabilitySmoke
         public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> formatter)
         {
             if (!IsEnabled(level)) return;
-            lock (LogGate) File.AppendAllText(path, $"{DateTimeOffset.UtcNow:O} {level} {typeof(T).Name}: {formatter(state, error)}{Environment.NewLine}" +
-                (error is null ? "" : error + Environment.NewLine));
+            lock (LogGate) File.AppendAllText(path, $"{DateTimeOffset.UtcNow:O} {level} {typeof(T).Name}: {id.Id}{Environment.NewLine}" +
+                (error is null ? "" : OperationalLogFormatter.Failure(error) + Environment.NewLine));
         }
     }
 }
