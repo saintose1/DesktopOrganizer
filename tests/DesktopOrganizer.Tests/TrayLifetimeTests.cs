@@ -68,4 +68,17 @@ public sealed class TrayLifetimeTests
         var model = new TrayLifetimeViewModel(() => { }, () => hides++, () => Task.CompletedTask, () => { }, _ => { });
         model.AllowSessionExit(); Assert.True(model.RequestWindowClose()); Assert.Equal(0, hides);
     }
+
+    [Fact]
+    public async Task ExitForUpdateRunsCleanupAndHandlesAbortOrFailure()
+    {
+        var exits = 0; var errors = 0; var opened = 0;
+        var failing = new TrayLifetimeViewModel(() => opened++, () => { }, () => Task.CompletedTask, () => exits++, _ => errors++);
+        Assert.False(await failing.ExitForUpdateAsync(() => Task.FromException<bool>(new IOException("busy"))));
+        Assert.Equal(1, errors); Assert.Equal(1, opened); Assert.Equal(0, exits); Assert.False(failing.IsExiting);
+
+        Assert.True(await failing.ExitForUpdateAsync(() => Task.FromResult(true)));
+        Assert.Equal(1, exits); Assert.True(failing.IsExiting);
+        Assert.False(await failing.ExitForUpdateAsync(() => Task.FromResult(true)));
+    }
 }

@@ -63,9 +63,47 @@ public sealed class TrayApplicationService : IDisposable
         _tray.RestoreRequested += OnRestore;
         _tray.RecoverGroupsRequested += OnRecoverGroups;
         _tray.OpenRequested += OnOpen;
+        _tray.BalloonClicked += OnBalloonClicked;
         _tray.ExitRequested += OnExit;
         _tray.Start();
         if (_window is null) _viewModel.SetViewOpen(false);
+    }
+
+    public void ShowUpdateNotification(string version)
+    {
+        if (!_started || !_lifetime.CanOpen) return;
+        _tray.ShowNotification(
+            Texts.F("Доступно обновление {0}", version),
+            Texts.T("Вышла новая версия DesktopOrganizer. Нажмите, чтобы открыть настройки и установить обновление."));
+    }
+
+    public Task<bool> ExitForUpdateAsync(Action armPendingUpdate) =>
+        _lifetime.ExitForUpdateAsync(async () =>
+        {
+            if (!_viewModel.FlushAppearanceChanges())
+                throw new ExitBlockedException(ExitBlock.Appearance);
+            if (_window is not null) _window.IsEnabled = false;
+            try
+            {
+                await _desktop.PrepareExitAsync();
+                if (_desktop.RecoveryPending)
+                {
+                    MessageBox.Show(
+                        Texts.T("Не все значки удалось вернуть, поэтому обновление не запущено. Журналы сохранены. После выхода запустите DesktopOrganizer.App.exe --RestoreHidden=true для проверки скрытых файлов."),
+                        "DesktopOrganizer", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return false;
+                }
+                armPendingUpdate();
+                return true;
+            }
+            finally { if (_window is not null) _window.IsEnabled = true; }
+        });
+
+    private void OnBalloonClicked()
+    {
+        if (!_lifetime.CanOpen) return;
+        _viewModel.OpenSettingsCommand.Execute(null);
+        _lifetime.Open();
     }
     private void OnRecoverGroups()
     {
@@ -155,7 +193,7 @@ public sealed class TrayApplicationService : IDisposable
         _tray.RegistrationChanged -= OnRegistrationChanged;
         _tray.RestoreRequested -= OnRestore;
         _tray.RecoverGroupsRequested -= OnRecoverGroups;
-        _tray.OpenRequested -= OnOpen; _tray.ExitRequested -= OnExit;
+        _tray.OpenRequested -= OnOpen; _tray.BalloonClicked -= OnBalloonClicked; _tray.ExitRequested -= OnExit;
         _tray.Dispose();
     }
 }

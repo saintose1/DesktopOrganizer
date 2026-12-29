@@ -117,6 +117,7 @@
                                 </Button.Style>
                                 <Grid>
                                     <StackPanel Orientation="Horizontal"><Path Style="{StaticResource Vector}" Data="{StaticResource IconNavSettings}" /><TextBlock Style="{StaticResource NavLabel}" Text="{l:Tr 'Настройки'}" /></StackPanel>
+                                    <Ellipse Width="8" Height="8" Fill="{DynamicResource StatusOnline}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0" Visibility="{Binding Settings.HasAvailableUpdate, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" AutomationProperties.AutomationId="SettingsUpdateBadge" />
                                 </Grid>
                             </Button>
                         </StackPanel>
@@ -125,10 +126,29 @@
                 <ScrollViewer x:Name="PageScroll" Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Focusable="False">
                   <Border Width="{Binding ViewportWidth, ElementName=PageScroll}" MinWidth="784" Padding="24,20,24,0">
                   <Grid>
-                    <views:OverviewView x:Name="Overview" views:Motion.Enter="True" Visibility="{Binding IsOverviewPage, Converter={StaticResource BoolToVisibility}}" />
-                    <views:FencesView views:Motion.Enter="True" Visibility="{Binding IsFencesPage, Converter={StaticResource BoolToVisibility}}" />
-                    <views:RulesView views:Motion.Enter="True" Visibility="{Binding IsRulesPage, Converter={StaticResource BoolToVisibility}}" />
-                    <views:SettingsView views:Motion.Enter="True" DataContext="{Binding Settings}" Visibility="{Binding DataContext.IsSettingsPage, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}" />
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource LineStrong}" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,14" Visibility="{Binding Settings.ShowUpdateBanner, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" AutomationProperties.AutomationId="UpdateBanner">
+                      <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                          <Button Content="{l:Tr 'Установить'}" Style="{StaticResource Primary}" Command="{Binding Settings.InstallUpdateCommand}" Padding="12,5" FontSize="13" Margin="0,0,8,0" Visibility="{Binding Settings.ShowInstallButton, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" AutomationProperties.AutomationId="BannerInstallUpdate" />
+                          <Button Content="{l:Tr 'Подробнее'}" Command="{Binding OpenSettingsCommand}" Padding="12,5" FontSize="13" Margin="0,0,8,0" AutomationProperties.AutomationId="BannerOpenUpdates" />
+                          <Button Content="&#xE8BB;" FontFamily="{StaticResource IconFont}" FontSize="10" Padding="8,6" Command="{Binding Settings.DismissUpdateBannerCommand}" AutomationProperties.Name="{l:Tr 'Скрыть уведомление об обновлении'}" AutomationProperties.AutomationId="BannerDismissUpdate" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                          <Ellipse Width="8" Height="8" Fill="{DynamicResource StatusOnline}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                          <TextBlock Text="{Binding Settings.UpdateBannerText}" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                      </DockPanel>
+                    </Border>
+                    <Grid Grid.Row="1">
+                      <views:OverviewView x:Name="Overview" views:Motion.Enter="True" Visibility="{Binding IsOverviewPage, Converter={StaticResource BoolToVisibility}}" />
+                      <views:FencesView views:Motion.Enter="True" Visibility="{Binding IsFencesPage, Converter={StaticResource BoolToVisibility}}" />
+                      <views:RulesView views:Motion.Enter="True" Visibility="{Binding IsRulesPage, Converter={StaticResource BoolToVisibility}}" />
+                      <views:SettingsView views:Motion.Enter="True" DataContext="{Binding Settings}" Visibility="{Binding DataContext.IsSettingsPage, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}" />
+                    </Grid>
                   </Grid>
                   </Border>
                 </ScrollViewer>

@@ -13,9 +13,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-4CC38A.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-26262A.svg)](https://github.com/saintose1/DesktopOrganizer/releases/latest)
 
-[**⬇ Скачать последнюю версию / Download Latest Release (v0.8.0)**](https://github.com/saintose1/DesktopOrganizer/releases/latest)
+[**⬇ Скачать последнюю версию / Download Latest Release (v0.8.1)**](https://github.com/saintose1/DesktopOrganizer/releases/latest)
 
-[Режимы / Modes](#modes) · [Что нового в 0.8.0](#whats-new) · [Русский](#ru) · [English](#en) · [Восстановление / Recovery](docs/RECOVERY.md) · [Сборка / Build](#build)
+[Режимы / Modes](#modes) · [Что нового в 0.8.1](#whats-new) · [Русский](#ru) · [English](#en) · [Восстановление / Recovery](docs/RECOVERY.md) · [Сборка / Build](#build)
 
 </div>
 
@@ -61,15 +61,13 @@
 > Этот документ описывает исходники ветки. Статус испытаний и ограничения перед выпуском приведены в [ROADMAP.md](ROADMAP.md). / This guide describes this source tree. See the [roadmap](ROADMAP.md) for outstanding acceptance tests. Check the version and revision of any downloaded build.
 
 <a id="whats-new"></a>
-## Что нового в 0.8.0 / What’s New in 0.8.0
+## Что нового в 0.8.1 / What’s New in 0.8.1
 
-- **Новый интерфейс Neutral Graphite Dark и Neutral Light** — переработаны все экраны, добавлена «Карта рабочего стола» на Обзоре, быстрый фокус поиска `Ctrl+K`, живой предпросмотр рамки в редакторе, новые векторные иконки категорий, приложения и системного трея, а также поддержка системной высокой контрастности Windows.
-- **Протокол ShellHook v2 и безопасность Explorer** — условная безопасная выгрузка `DesktopOrganizer.ShellHook.dll`, арбитраж одного владельца рабочего стола, защита от повторного входа и случайных клавиатурных команд по скрытым значкам, встроенная проверка SHA-256 бинарника.
-- **Надёжные журналы восстановления и обновление** — запись `parked-icons.json` v2 до перемещения, проверка файловой идентичности в `hidden-icons.json` v2, автоматическая проекция групп при отключении монитора, безопасное обслуживание в установщике и повторный запуск с активацией открытого окна.
+- **Встроенный апдейтер и проверка версий** — фоновая и ручная проверка новых выпусков на GitHub Releases прямо из **Настроек**, системное уведомление в трее и баннер в окне при выходе новой версии, проверка SHA-256 по манифесту выпуска и установка по вашему подтверждению (для Inno Setup и переносимого ZIP с откатом).
+- **Включает все новинки 0.8.0** — интерфейс **Neutral Graphite Dark** и **Neutral Light** с Картой рабочего стола и `Ctrl+K`, протокол **ShellHook v2** со встроенной проверкой SHA-256, обновлённые журналы восстановления `parked-icons.json` v2 и `hidden-icons.json` v2.
 
-- **New Neutral Graphite Dark & Neutral Light UI** — redesigned all screens, added the Overview Desktop Map, `Ctrl+K` search focus, top live Fence preview in the editor, crisp new vector category/app/tray icons, and Windows High Contrast support.
-- **ShellHook v2 & Explorer stability** — safe conditional DLL detach/unload, single desktop owner arbitration, reentrancy protection, keyboard selection safety for hidden/scrolled icons, and built-in SHA-256 DLL verification.
-- **Crash-safe recovery & upgrades** — pre-positioning `parked-icons.json` v2 intent journal, file-identity verified `hidden-icons.json` v2, automatic multi-monitor reprojection, verified installer maintenance, and single-instance window activation.
+- **Built-in updater & version checker** — automatic background and manual checks against GitHub Releases right from **Settings**, native tray notification and in-app banner when a newer version is available, SHA-256 manifest verification, and user-confirmed installation for both Inno Setup and rollback-safe portable ZIP copies.
+- **Includes all 0.8.0 highlights** — **Neutral Graphite Dark** & **Neutral Light** UI with Desktop Map and `Ctrl+K`, **ShellHook v2** with built-in SHA-256 verification, and crash-safe `parked-icons.json` v2 / `hidden-icons.json` v2 recovery journals.
 
 <a id="modes"></a>
 ## Режимы / Modes
@@ -97,7 +95,7 @@
 2. Проверьте, что Windows показывает значки. В меню рабочего стола снимите **Вид → Упорядочить значки автоматически**. Запустите `DesktopOrganizer.App.exe`. Один рабочий стол обслуживает один экземпляр независимо от папки данных.
 3. Откройте **Группы**, создайте группу и перетащите в неё значки. Тяните за заголовок, края или углы. Alt временно отключает привязку к краям и соседним группам. Щёлкните заголовок правой кнопкой для настройки. В редакторе есть живой предпросмотр, выравнивание заголовка и **Сбросить**.
 4. На **Обзоре** есть карта групп. Ctrl+K переводит фокус в поиск. Для карточек работают Tab, Enter и пробел. Через **Группы → Добавить поиск** можно создать отдельную кнопку поиска программ на рабочем столе. Она ищет ярлыки рабочего стола и меню «Пуск». При совпадении имён выберите источник. Enter открывает результат, Esc закрывает поиск.
-5. В **Настройках** выберите русский или английский язык, тему, раскрытие при наведении и длительность анимаций. Для новых профилей используется **Neutral Graphite Dark**. Доступны **Neutral Light**, тема Windows и системная высокая контрастность. Учитывается отключение анимации в Windows. Значки приложения и трея различаются.
+5. В **Настройках** выберите русский или английский язык, тему, раскрытие при наведении, длительность анимаций и проверку обновлений. Для новых профилей используется **Neutral Graphite Dark**. Доступны **Neutral Light**, тема Windows и системная высокая контрастность. Учитывается отключение анимации в Windows. Значки приложения и трея различаются.
 
 ### Правила и общие ярлыки
 
@@ -115,7 +113,7 @@
 
 **После сбоя** откройте [RECOVERY.md](docs/RECOVERY.md), доступный также в папке приложения. Команда `--RestoreHidden=true` возвращает файловые атрибуты. Она не перемещает значки и не исправляет слой Проводника. Проверьте результат глазами и мышью.
 
-Перед обновлением или удалением завершите восстановление в каждом профиле, выйдите через трей и скопируйте папку данных. Для ZIP распакуйте новую версию отдельно. После переноса подтвердите новый путь автозапуска в настройках. Для установленной версии используйте новый Setup или штатное удаление Windows. Проверка стандартного профиля может остановить обслуживание. Сохраните прежнюю сборку и журналы до устранения проблемы. При блокировке DLL сохраните работу, выйдите из сеанса Windows и повторите после входа. Автоматического обновления нет.
+Встроенный проверщик обновлений ищет новые стабильные выпуски на GitHub Releases (автоматически в фоне или по кнопке **Настройки → Проверить обновления**). При выходе новой версии появляется системное уведомление в трее и баннер в окне. Установка выполняется только после вашего подтверждения: приложение проверяет SHA-256 пакета по манифесту выпуска, штатно завершает работу с возвратом значков и запускает обновление (Inno Setup для установленной версии или безопасную замену с откатом для переносимой ZIP). При необходимости обновиться можно и вручную: завершите восстановление в каждом профиле, выйдите через трей и скопируйте папку данных. Для установленной версии используйте новый Setup или штатное удаление Windows. При блокировке DLL сохраните работу, выйдите из сеанса Windows и повторите после входа.
 
 <a id="en"></a>
 ## English
@@ -126,7 +124,7 @@
 2. On the Windows desktop, enable **View → Show desktop icons** and turn off **Auto arrange icons**. Start `DesktopOrganizer.App.exe`. Only one instance can manage a desktop, even with separate data directories.
 3. In **Groups**, create a group and drag desktop icons into it. Drag the title bar to move, or the edges and corners to resize. Hold Alt to bypass snapping to edges and nearby groups. Right-click the title bar to configure it. The editor includes live preview, title alignment and **Reset**.
 4. **Overview** has a Desktop Map. Ctrl+K focuses search. Use Tab and Enter or Space to open a card. **Groups → Add search** creates a desktop shortcut search button for Desktop and Start menu entries. Choose the source for duplicate names. Enter opens the result and Esc closes search.
-5. In **Settings**, choose Russian or English, theme, hover expansion and animation duration. New profiles use **Neutral Graphite Dark**. You can select **Neutral Light** or follow Windows. The app respects high contrast and disabled animations. The application and tray have distinct icons.
+5. In **Settings**, choose Russian or English, theme, hover expansion, animation duration and update checks. New profiles use **Neutral Graphite Dark**. You can select **Neutral Light** or follow Windows. The app respects high contrast and disabled animations. The application and tray have distinct icons.
 
 ### Rules and shared shortcuts
 
@@ -144,7 +142,7 @@ To stop integration, choose **Exit** from the tray. Turn off startup in Settings
 
 **After a crash**, follow [RECOVERY.md](docs/RECOVERY.md), also included in the application folder. `--RestoreHidden=true` handles file attributes only. Check positions, visibility and mouse input separately.
 
-Before updating or uninstalling, complete recovery for every profile, exit from the tray and back up your data directory. Extract each new ZIP to a fresh folder. Confirm startup registration in Settings after moving it. For installed copies, run the new Setup or uninstall through Windows. Maintenance checks the default profile and may stop for unresolved recovery. Keep the old build and journals. For a locked DLL, save your work, sign out and retry after signing in. Updates are manual.
+The built-in updater checks GitHub Releases for newer stable versions (automatically in the background or via **Settings → Check for updates**). When a newer release is available, a tray notification and in-app banner appear. Installation starts only after your confirmation: the app verifies the package SHA-256 against the release manifest, performs a graceful exit that restores icons, and hands off to Inno Setup (for installed copies) or a rollback-safe staged applier (for portable ZIP copies). You can also update manually by exiting from the tray, backing up your data directory, and running the new Setup or extracting the new ZIP. For a locked DLL, save your work, sign out and retry after signing in.
 
 ## Данные и конфиденциальность / Data and privacy
 

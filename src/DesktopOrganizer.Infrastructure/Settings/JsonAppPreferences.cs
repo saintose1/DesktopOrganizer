@@ -18,8 +18,10 @@ public sealed record AppPreferences
     public string? Theme { get; }
     /// <summary>Keep items of collapsed groups hidden while idle (no drop flash, slower expand). Off by default.</summary>
     public bool ConcealCollapsedItems { get; }
+    /// <summary>Automatically check GitHub Releases for newer versions in the background. On by default.</summary>
+    public bool CheckForUpdates { get; }
     public AppPreferences(bool autoExpandOnHover = false, double expandAnimationSeconds = 0.18, double collapseAnimationSeconds = 0.14,
-        string? language = null, string? theme = null, bool concealCollapsedItems = false)
+        string? language = null, string? theme = null, bool concealCollapsedItems = false, bool checkForUpdates = true)
     {
         ValidateSeconds(expandAnimationSeconds); ValidateSeconds(collapseAnimationSeconds);
         AutoExpandOnHover = autoExpandOnHover;
@@ -28,6 +30,7 @@ public sealed record AppPreferences
         Language = language is Texts.Russian or Texts.English ? language : null;
         Theme = theme is LightTheme or SystemTheme ? theme : DarkTheme;
         ConcealCollapsedItems = concealCollapsedItems;
+        CheckForUpdates = checkForUpdates;
     }
     private static void ValidateSeconds(double seconds)
     {

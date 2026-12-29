@@ -26,6 +26,20 @@ public sealed class TrayLifetimeViewModel(Action show, Action hide, Func<Task> p
         catch (Exception error) { IsPreparingExit = false; Open(); reportError(error); }
         finally { IsPreparingExit = false; }
     }
+    public async Task<bool> ExitForUpdateAsync(Func<Task<bool>> prepareUpdateExit)
+    {
+        if (IsExiting || IsPreparingExit) return false;
+        IsPreparingExit = true;
+        try
+        {
+            var armed = await prepareUpdateExit();
+            IsExiting = true;
+            shutdown();
+            return armed;
+        }
+        catch (Exception error) { IsPreparingExit = false; Open(); reportError(error); return false; }
+        finally { IsPreparingExit = false; }
+    }
     // Windows session termination must bypass hide-on-close, even before tray startup.
     public void AllowSessionExit() => IsExiting = true;
 }

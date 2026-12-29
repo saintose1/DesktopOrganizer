@@ -12,7 +12,8 @@ public sealed class OperationalLogFormatter : ITextFormatter
         "App", "DesktopIconCoordinator", "DesktopIntegrationService", "InteractionPerformance", "TrayApplicationService",
         "MainWindowViewModel", "SettingsViewModel", "DesktopDiscovery", "DesktopIconEvents", "DesktopIconService",
         "ExplorerIconLayer", "ExplorerInteractionTrace", "RemoteListViewBuffer", "ShellHookBridge", "Win32DesktopHost",
-        "WindowsTrayIcon", "JsonAppPreferences", "WindowsStartupRegistration", "JsonFenceStore", "JsonIconRecoveryStore"
+        "WindowsTrayIcon", "JsonAppPreferences", "WindowsStartupRegistration", "JsonFenceStore", "JsonIconRecoveryStore",
+        "GitHubAppUpdater", "PortableUpdateApplier"
     };
 
     private static readonly HashSet<string> Metrics = new(StringComparer.Ordinal)
@@ -22,7 +23,8 @@ public sealed class OperationalLogFormatter : ITextFormatter
         "IconMean", "IconMax", "Repaints", "Presents", "Rate", "Coalesced", "Missed", "GeometryUpdates", "UlwCount",
         "UlwTime", "RegionTime", "FrameRedraws", "Redraws", "PreparedAllocations", "FrameAllocations",
         "PreparedRasterizations", "FrameRasterizations", "Megabytes", "Error", "Readiness", "Connected", "Retryable",
-        "Elapsed", "Collapsed", "CanPosition", "AutoArrange", "Latency", "Pending", "SelectedCount", "Confirmed", "RestoredCount"
+        "Elapsed", "Collapsed", "CanPosition", "AutoArrange", "Latency", "Pending", "SelectedCount", "Confirmed", "RestoredCount",
+        "StatusCode", "BytesReceived"
     };
 
     public static string Failure(Exception error)
@@ -59,6 +61,7 @@ public sealed class OperationalLogFormatter : ITextFormatter
         _ when template.Contains("gesture", StringComparison.Ordinal) => "Gesture",
         _ when template.Contains("preferences", StringComparison.Ordinal) => "Preferences",
         _ when template.Contains("cleanup", StringComparison.Ordinal) => "Cleanup",
+        _ when template.StartsWith("Update ", StringComparison.Ordinal) => "Update",
         _ => "Event"
     };
 

@@ -1,5 +1,8 @@
 using DesktopOrganizer.Core.Localization;
+using DesktopOrganizer.Core.Updates;
+using System.Diagnostics;
 using System.Windows;
+using System.Windows.Threading;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -7,6 +10,7 @@ using DesktopOrganizer.App.Themes;
 using DesktopOrganizer.App.ViewModels;
 using DesktopOrganizer.App.Views;
 using DesktopOrganizer.Infrastructure;
+using DesktopOrganizer.Infrastructure.Updates;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -27,11 +31,14 @@ public partial class App : Application
     private bool _ownsMutex, _sessionEnding;
     private ProgramSearchWindow? _searchWindow;
     private CancellationTokenSource? _activation;
+    private DispatcherTimer? _updateTimer;
+    private ProcessStartInfo? _pendingUpdateLaunch;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         var maintenance = e.Args.Contains("--PrepareForMaintenance=true", StringComparer.OrdinalIgnoreCase);
+        var applyPortableUpdate = e.Args.Contains("--ApplyPortableUpdate=true", StringComparer.OrdinalIgnoreCase);
         var quiet = maintenance || e.Args.Contains("--Quiet=true", StringComparer.OrdinalIgnoreCase);
 
         try
@@ -44,6 +51,11 @@ public partial class App : Application
 
             builder.Logging.ClearProviders();
             var noDesktop = bool.TryParse(builder.Configuration["NoDesktop"], out var isolated) && isolated;
+            if (applyPortableUpdate)
+            {
+                await RunPortableUpdateAsync(builder.Configuration, quiet);
+                return;
+            }
             if (maintenance && (noDesktop || builder.Configuration["StorageDirectory"] is not null))
             {
                 Shutdown((int)MaintenanceResult.Busy);
@@ -107,7 +119,8 @@ public partial class App : Application
                 Shutdown(result.Failed.Count == 0 ? 0 : 1);
                 return;
             }
-            RegisterServices(builder.Services, dataDirectory, noDesktop);
+            RegisterServices(builder.Services, dataDirectory, noDesktop,
+                armPendingUpdate: startInfo => _pendingUpdateLaunch = startInfo);
 
             _host = builder.Build();
             _logger = _host.Services.GetRequiredService<ILogger<App>>();
@@ -128,12 +141,20 @@ public partial class App : Application
                 return;
             }
 
+            PortableUpdateApplier.CleanupRetiredHooks(AppContext.BaseDirectory);
+            if (builder.Configuration["CleanupUpdateDir"] is { Length: > 0 } cleanupDir)
+                _ = PortableUpdateApplier.CleanupStagedDirectoryAsync(dataDirectory, cleanupDir);
+
             var tray = _host.Services.GetRequiredService<TrayApplicationService>();
             tray.Start();
             _ = ListenForActivationAsync(endpoint, tray.TryActivate);
             if (!startInTray) tray.ShowWindow();
             var desktop = _host.Services.GetRequiredService<DesktopIntegrationService>();
             var vm = _host.Services.GetRequiredService<MainWindowViewModel>();
+            var settings = _host.Services.GetRequiredService<SettingsViewModel>();
+            settings.UpdateAvailableDetected += release => Dispatcher.BeginInvoke(new Action(() =>
+                tray.ShowUpdateNotification(release.Version.ToString())));
+            StartUpdateScheduler(settings);
             var programSearch = _host.Services.GetRequiredService<ProgramShortcutSearch>();
             desktop.SearchRequested += anchor => Dispatcher.BeginInvoke(new Action(() => { if (tray.CanOpen) ShowProgramSearch(programSearch, anchor); }));
             desktop.ConfigureFenceRequested += id => Dispatcher.BeginInvoke(new Action(() => { if (!tray.CanOpen) return; vm.SelectFenceForConfiguration(id); tray.ShowWindow(); }));
@@ -184,11 +205,32 @@ public partial class App : Application
         return path;
     }
 
-    internal static void RegisterServices(IServiceCollection services, string directory, bool noDesktop)
+    internal static void RegisterServices(IServiceCollection services, string directory, bool noDesktop, Action<ProcessStartInfo>? armPendingUpdate = null)
     {
         services.AddInfrastructure(directory, enableDesktop: !noDesktop);
-        services.AddSingleton(provider => new SettingsViewModel(provider.GetService<IStartupRegistration>(),
-            provider.GetRequiredService<ILogger<SettingsViewModel>>(), provider.GetRequiredService<IAppPreferencesStore>()));
+        services.AddSingleton(provider => new SettingsViewModel(
+            provider.GetService<IStartupRegistration>(),
+            provider.GetRequiredService<ILogger<SettingsViewModel>>(),
+            provider.GetRequiredService<IAppPreferencesStore>(),
+            provider.GetService<IAppUpdater>(),
+            confirmInstall: release => MessageBox.Show(
+                Texts.F("Установить обновление DesktopOrganizer {0}?\n\nПриложение закроется, восстановит значки и запустит установку новой версии.", release.Version),
+                "DesktopOrganizer",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question,
+                MessageBoxResult.Yes) == MessageBoxResult.Yes,
+            handoffInstall: noDesktop || armPendingUpdate is null
+                ? null
+                : prepared =>
+                {
+                    var tray = provider.GetRequiredService<TrayApplicationService>();
+                    var startInfo = GitHubAppUpdater.BuildLaunchStartInfo(
+                        prepared,
+                        InstallKindDetector.NormalizeDirectory(AppContext.BaseDirectory),
+                        Environment.ProcessId,
+                        Texts.Language);
+                    return tray.ExitForUpdateAsync(() => armPendingUpdate(startInfo));
+                }));
         services.AddSingleton<MainWindowViewModel>();
         services.AddTransient<MainWindow>();
         if (noDesktop) return;
@@ -210,6 +252,62 @@ public partial class App : Application
         services.AddSingleton<IDesktopIntegration>(provider => provider.GetRequiredService<DesktopIntegrationService>());
     }
 
+    private void StartUpdateScheduler(SettingsViewModel settings)
+    {
+        _updateTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
+        _updateTimer.Tick += (_, _) =>
+        {
+            if (_updateTimer is null) return;
+            _updateTimer.Interval = TimeSpan.FromHours(6);
+            if (_sessionEnding || !settings.CheckForUpdates) return;
+            _ = settings.CheckForUpdatesAsync(automatic: true);
+        };
+        _updateTimer.Start();
+    }
+
+    private async Task RunPortableUpdateAsync(IConfiguration configuration, bool quiet)
+    {
+        try
+        {
+            var dataDirectory = ResolveStorage(configuration["StorageDirectory"], noDesktop: false);
+            var preferences = new JsonAppPreferences(dataDirectory, Microsoft.Extensions.Logging.Abstractions.NullLogger<JsonAppPreferences>.Instance).Load();
+            Texts.SetLanguage(preferences.Language);
+        }
+        catch (Exception) { Texts.SetLanguage(null); }
+
+        var source = configuration["UpdateSource"];
+        var target = configuration["UpdateTarget"];
+        _ = int.TryParse(configuration["WaitPid"], out var waitPid);
+        try
+        {
+            if (string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(target))
+                throw new ArgumentException("Missing update source or target.");
+            var targetExe = await PortableUpdateApplier.ApplyAsync(
+                source,
+                target,
+                waitPid,
+                expectedSourceDirectory: AppContext.BaseDirectory);
+            var relaunch = new ProcessStartInfo(targetExe)
+            {
+                UseShellExecute = false,
+                WorkingDirectory = Path.GetDirectoryName(targetExe)!
+            };
+            relaunch.ArgumentList.Add($"--CleanupUpdateDir={source}");
+            using var started = Process.Start(relaunch);
+            Shutdown(0);
+        }
+        catch (Exception error)
+        {
+            if (!quiet)
+                MessageBox.Show(
+                    Texts.F("Не удалось применить обновление. Предыдущая версия сохранена.\n{0}", UiFailure.Describe(error)),
+                    "DesktopOrganizer",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            Shutdown(1);
+        }
+    }
+
     private void ShowProgramSearch(ProgramShortcutSearch search, DesktopPoint anchor)
     {
         if (_searchWindow is not null) { _searchWindow.Activate(); return; }
@@ -220,8 +318,12 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        var pendingUpdate = _pendingUpdateLaunch;
+        _pendingUpdateLaunch = null;
         try
         {
+            _updateTimer?.Stop();
+            _updateTimer = null;
             _activation?.Cancel();
             _activation?.Dispose();
             _logger?.LogInformation("DesktopOrganizer shutting down");
@@ -243,6 +345,18 @@ public partial class App : Application
                 if (_ownsMutex) _instanceMutex?.ReleaseMutex();
                 _instanceMutex?.Dispose();
                 _desktopLease?.Dispose();
+                if (pendingUpdate is not null && !_sessionEnding)
+                {
+                    try { using var started = Process.Start(pendingUpdate); }
+                    catch (Exception error)
+                    {
+                        MessageBox.Show(
+                            Texts.F("Не удалось запустить установщик обновления.\n{0}", UiFailure.Describe(error)),
+                            "DesktopOrganizer",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Error);
+                    }
+                }
                 base.OnExit(e);
             }
         }

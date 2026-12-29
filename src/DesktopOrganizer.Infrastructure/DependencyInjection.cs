@@ -1,7 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Serilog;
 using DesktopOrganizer.Core.Storage;
+using DesktopOrganizer.Core.Updates;
 using DesktopOrganizer.Infrastructure.Storage;
+using DesktopOrganizer.Infrastructure.Updates;
 using Microsoft.Extensions.Logging;
 using DesktopOrganizer.Infrastructure.Interop;
 using System.Runtime.Versioning;
@@ -22,6 +24,13 @@ public static class DependencyInjection
             storageDirectory, provider.GetRequiredService<ILogger<JsonFenceStore>>()));
         services.AddSingleton<Settings.IAppPreferencesStore>(provider => new Settings.JsonAppPreferences(
             storageDirectory, provider.GetRequiredService<ILogger<Settings.JsonAppPreferences>>()));
+        services.AddSingleton<IAppUpdater>(provider => new GitHubAppUpdater(
+            storageDirectory,
+            AppContext.BaseDirectory,
+            InstallKindDetector.ReadCurrentVersion(),
+            InstallKindDetector.Detect(AppContext.BaseDirectory),
+            provider.GetRequiredService<ILogger<GitHubAppUpdater>>(),
+            canSelfUpdate: enableDesktop));
         if (enableDesktop)
         {
             services.AddSingleton(new SharedShortcutMigration(storageDirectory));

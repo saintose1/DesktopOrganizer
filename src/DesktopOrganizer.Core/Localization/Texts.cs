@@ -335,5 +335,63 @@ public static class Texts
         ["Развернуть группу"] = "Expand group",
         ["Настроить группу…"] = "Configure group…",
         ["Создать новую группу"] = "Create new group",
+        // Built-in updater
+        ["Обновления"] = "Updates",
+        ["Текущая версия"] = "Current version",
+        ["Установленная версия"] = "Installed version",
+        ["Переносимая версия (ZIP)"] = "Portable version (ZIP)",
+        ["Проверять обновления автоматически"] = "Check for updates automatically",
+        ["Фоновая проверка новых версий на GitHub Releases. При выходе обновления появится уведомление; установка начинается только после вашего подтверждения."] =
+            "Check GitHub Releases for new versions in the background. You will be notified when an update is ready; installation starts only after your confirmation.",
+        ["Проверить обновления"] = "Check for updates",
+        ["Проверка обновлений ещё не выполнялась."] = "Updates have not been checked yet.",
+        ["Проверка обновлений…"] = "Checking for updates…",
+        ["Установлена последняя версия ({0})."] = "You have the latest version ({0}).",
+        ["Доступна новая версия: {0}."] = "A new version is available: {0}.",
+        ["Доступна версия {0}"] = "Version {0} is available",
+        ["Загрузка обновления {0}…"] = "Downloading update {0}…",
+        ["Проверка целостности файла…"] = "Verifying package integrity…",
+        ["Обновление загружено и проверено."] = "Update downloaded and verified.",
+        ["Завершение работы и запуск установки…"] = "Closing the app and starting installation…",
+        ["Не удалось выполнить обновление."] = "Update could not be completed.",
+        ["Доступно обновление DesktopOrganizer {0}"] = "DesktopOrganizer {0} update is available",
+        ["Доступно обновление {0}"] = "Update {0} available",
+        ["Вышла новая версия DesktopOrganizer. Нажмите, чтобы открыть настройки и установить обновление."] =
+            "A new version of DesktopOrganizer is out. Click to open Settings and install the update.",
+        ["Установить обновление"] = "Install update",
+        ["Скачать и обновить"] = "Download and update",
+        ["Установить"] = "Install",
+        ["Подробнее"] = "Details",
+        ["Отмена"] = "Cancel",
+        ["Что нового"] = "Release notes",
+        ["Скрыть уведомление об обновлении"] = "Dismiss update notification",
+        ["{0:0}% · {1:0.#} / {2:0.#} МБ"] = "{0:0}% · {1:0.#} / {2:0.#} MB",
+        ["{0:0.#} МБ"] = "{0:0.#} MB",
+        ["Не удалось подключиться к GitHub. Проверьте интернет-соединение и повторите попытку."] =
+            "Could not connect to GitHub. Check your internet connection and try again.",
+        ["Превышен лимит запросов к GitHub. Повторите проверку чуть позже."] =
+            "GitHub API rate limit exceeded. Try checking again later.",
+        ["Не удалось проверить данные выпуска. Вы можете открыть страницу релизов на GitHub."] =
+            "Could not verify release information. You can open the GitHub Releases page manually.",
+        ["В этом выпуске не найден подходящий пакет обновления для вашей установки."] =
+            "No matching update package was found for this installation.",
+        ["Контрольная сумма файла обновления не совпала. Установка отменена из соображений безопасности."] =
+            "The update file checksum did not match. Installation was cancelled for safety.",
+        ["Нет прав на запись в папку приложения. Перенесите переносимую версию в доступную папку или установите обновление вручную."] =
+            "No write permission for the application folder. Move the portable copy to a writable folder or update manually.",
+        ["Не удалось сохранить или распаковать файлы обновления. Проверьте свободное место на диске."] =
+            "Could not save or extract update files. Check available disk space.",
+        ["Автоматическая установка отключена в режиме предпросмотра."] =
+            "Automatic installation is disabled in preview mode.",
+        ["Не удалось открыть браузер. Обновления можно скачать на GitHub в разделе Releases."] =
+            "Could not open the browser. You can download updates from GitHub Releases.",
+        ["Не все значки удалось вернуть, поэтому обновление не запущено. Журналы сохранены. После выхода запустите DesktopOrganizer.App.exe --RestoreHidden=true для проверки скрытых файлов."] =
+            "Some icons could not be restored, so the update was not started. Recovery journals were kept. After exit, run DesktopOrganizer.App.exe --RestoreHidden=true to check hidden files.",
+        ["Установить обновление DesktopOrganizer {0}?\n\nПриложение закроется, восстановит значки и запустит установку новой версии."] =
+            "Install DesktopOrganizer {0}?\n\nThe app will close, restore icons, and start installing the new version.",
+        ["Не удалось применить обновление. Предыдущая версия сохранена.\n{0}"] =
+            "Could not apply the update. The previous version was restored.\n{0}",
+        ["Не удалось запустить установщик обновления.\n{0}"] =
+            "Could not launch the update installer.\n{0}",
     };
 }

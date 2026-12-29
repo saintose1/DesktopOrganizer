@@ -22,6 +22,10 @@ public sealed class MaintenanceTests
         Assert.Contains("CloseApplications=no", script);
         Assert.Contains("RestartApplications=no", script);
         Assert.Contains("UninstallLogMode=overwrite", script);
+        Assert.Contains("WaitForUpdatingProcess", script);
+        Assert.Contains("ShouldRelaunchAfterUpdate", script);
+        Assert.Contains("{param:WAITPID|0}", script);
+        Assert.Contains("{param:RELAUNCH|0}", script);
         Assert.DoesNotContain("uninsdeletevalue", script, StringComparison.OrdinalIgnoreCase);
     }
 

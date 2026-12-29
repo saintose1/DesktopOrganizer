@@ -25,6 +25,7 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
     public event Action? RestoreRequested;
     public event Action? RecoverGroupsRequested;
     public event Action? RegistrationChanged;
+    public event Action? BalloonClicked;
     public bool Registered { get; private set; }
 
     public void Start()
@@ -70,6 +71,22 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
         RegistrationChanged?.Invoke();
     }
 
+    public void ShowNotification(string title, string message)
+    {
+        if (_window == 0 || !Registered) return;
+        var data = Data();
+        data.Flags |= 0x10; // NIF_INFO
+        data.InfoTitle = Truncate(title, 63);
+        data.Info = Truncate(message, 255);
+        data.InfoFlags = _icon != 0 ? 0x04u | 0x20u : 0x01u; // NIIF_USER | NIIF_LARGE_ICON, or NIIF_INFO
+        data.BalloonIcon = _icon;
+        if (!TrayNative.ShellNotifyIcon(1, ref data))
+            _logger.LogWarning("Could not display tray notification");
+    }
+
+    private static string Truncate(string value, int maxLength) =>
+        string.IsNullOrEmpty(value) ? "" : value.Length <= maxLength ? value : value[..(maxLength - 1)] + "…";
+
     private TrayNative.IconData Data() => new()
     {
         Size = (uint)Marshal.SizeOf<TrayNative.IconData>(), Window = _window, Id = 1,
@@ -106,6 +123,7 @@ public sealed class WindowsTrayIcon(ILogger<WindowsTrayIcon> logger, string? ico
             {
                 var notification = (uint)((long)lParam & 0xffff);
                 if (notification is 0x400 or 0x401) owner.OpenRequested?.Invoke(); // NIN_SELECT / NIN_KEYSELECT: one activation.
+                else if (notification == 0x405) owner.BalloonClicked?.Invoke(); // NIN_BALLOONUSERCLICK
                 else if (notification == 0x7b) owner.ShowMenu();
                 return 0;
             }

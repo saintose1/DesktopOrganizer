@@ -63,6 +63,7 @@ Name: "{userdesktop}\DesktopOrganizer"; Filename: "{app}\DesktopOrganizer.App.ex
 
 [Run]
 Filename: "{app}\DesktopOrganizer.App.exe"; Description: "{cm:LaunchProgram,DesktopOrganizer}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\DesktopOrganizer.App.exe"; Flags: nowait postinstall; Check: ShouldRelaunchAfterUpdate
 
 [Code]
 const
@@ -80,6 +81,10 @@ function AcquireGate(Attributes: Integer; Owner: Boolean; Name: String): THandle
   external 'CreateMutexW@kernel32.dll stdcall';
 function ReleaseHandle(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+function OpenProcess(DesiredAccess: DWORD; InheritHandle: Boolean; ProcessId: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
 
 procedure LeaveMaintenance;
 begin
@@ -132,9 +137,37 @@ begin
   end;
 end;
 
+function ShouldRelaunchAfterUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
+procedure WaitForUpdatingProcess;
+var
+  Pid, Attempt: Integer;
+  ProcessHandle: THandle;
+begin
+  Pid := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
+  if Pid > 0 then begin
+    ProcessHandle := OpenProcess($00100000, False, Pid);
+    if ProcessHandle <> 0 then begin
+      try
+        WaitForSingleObject(ProcessHandle, 15000);
+      finally
+        ReleaseHandle(ProcessHandle);
+      end;
+    end;
+    for Attempt := 1 to 25 do begin
+      if Available(ExpandConstant('{app}\') + AppExe) then Break;
+      Sleep(200);
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   LeaveMaintenance;
+  WaitForUpdatingProcess;
   { Older installations have no gate. Detect an active image before recovery. }
   if not Available(ExpandConstant('{app}\') + AppExe) then begin
     Result := CustomMessage('Busy');

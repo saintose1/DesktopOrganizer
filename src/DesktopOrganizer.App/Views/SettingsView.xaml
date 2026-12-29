@@ -57,6 +57,50 @@
                 </Border>
                 <Border Style="{StaticResource SettingsCard}">
                     <StackPanel>
+                        <DockPanel Margin="0,0,0,14">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="{l:Tr 'Текущая версия'}" Style="{StaticResource Hint}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding VersionSummaryText}" Style="{StaticResource Number}" FontSize="13" AutomationProperties.AutomationId="CurrentVersionText" />
+                            </StackPanel>
+                            <TextBlock Text="{l:Tr 'Обновления'}" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="{l:Tr 'Проверять обновления автоматически'}" FontSize="15" TextWrapping="Wrap" />
+                                <TextBlock Text="{l:Tr 'Фоновая проверка новых версий на GitHub Releases. При выходе обновления появится уведомление; установка начинается только после вашего подтверждения.'}" Style="{StaticResource Hint}" Margin="0,6,24,0" />
+                            </StackPanel>
+                            <CheckBox Style="{StaticResource Switch}" Grid.Column="1" IsChecked="{Binding CheckForUpdates, Mode=TwoWay}" AutomationProperties.AutomationId="AutoUpdateToggle" AutomationProperties.Name="{l:Tr 'Проверять обновления автоматически'}" VerticalAlignment="Top" />
+                        </Grid>
+                        <Border Height="1" Background="{DynamicResource Line}" Margin="0,18,0,16" />
+                        <TextBlock Text="{Binding UpdateStatusText}" Style="{StaticResource Hint}" AutomationProperties.AutomationId="UpdateStatusText" />
+                        <Border Background="{DynamicResource Field}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,12,0,0" Visibility="{Binding HasAvailableUpdate, Converter={StaticResource BoolToVisibility}}" AutomationProperties.AutomationId="AvailableUpdatePanel">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                    <Ellipse Width="8" Height="8" Fill="{DynamicResource StatusOnline}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding AvailableVersionHeader}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding AvailableReleaseSummary}" Style="{StaticResource Hint}" Margin="0,0,0,8" Visibility="{Binding HasAvailableReleaseSummary, Converter={StaticResource BoolToVisibility}}" />
+                                <StackPanel Margin="0,4,0,8" Visibility="{Binding IsDownloadingUpdate, Converter={StaticResource BoolToVisibility}}">
+                                    <ProgressBar Minimum="0" Maximum="100" Value="{Binding DownloadProgressPercent, Mode=OneWay}" IsIndeterminate="{Binding IsDownloadIndeterminate}" Margin="0,0,0,6" AutomationProperties.AutomationId="UpdateDownloadProgress" />
+                                    <TextBlock Text="{Binding DownloadProgressText}" Style="{StaticResource Number}" FontSize="12" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                    <Button Content="{Binding InstallActionLabel}" Style="{StaticResource Primary}" Command="{Binding InstallUpdateCommand}" Margin="0,0,10,0" Visibility="{Binding ShowInstallButton, Converter={StaticResource BoolToVisibility}}" AutomationProperties.AutomationId="InstallUpdateButton" />
+                                    <Button Content="{l:Tr 'Отмена'}" Command="{Binding CancelUpdateCommand}" Margin="0,0,10,0" Visibility="{Binding IsDownloadingUpdate, Converter={StaticResource BoolToVisibility}}" AutomationProperties.AutomationId="CancelUpdateButton" />
+                                    <Button Content="{l:Tr 'Что нового'}" Command="{Binding OpenReleasePageCommand}" Visibility="{Binding HasReleaseLink, Converter={StaticResource BoolToVisibility}}" AutomationProperties.AutomationId="ReleaseNotesButton" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Button Content="{l:Tr 'Проверить обновления'}" Command="{Binding CheckForUpdatesCommand}" HorizontalAlignment="Left" Margin="0,12,0,0" AutomationProperties.AutomationId="CheckUpdatesButton" />
+                        <TextBlock Text="{Binding UpdateError}" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="{Binding HasUpdateError, Converter={StaticResource BoolToVisibility}}" AutomationProperties.AutomationId="UpdateErrorText" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource SettingsCard}">
+                    <StackPanel>
                         <TextBlock Text="{l:Tr 'Обратная связь'}" Style="{StaticResource SectionTitle}" Margin="0,0,0,10" />
                         <TextBlock Text="{l:Tr 'Сообщения об ошибках публикуются на GitHub.'}" Style="{StaticResource Hint}" />
                         <Button Content="{l:Tr 'Сообщить об ошибке'}" Command="{Binding ReportBugCommand}" HorizontalAlignment="Left" Margin="0,12,0,0" AutomationProperties.AutomationId="ReportBug" />
