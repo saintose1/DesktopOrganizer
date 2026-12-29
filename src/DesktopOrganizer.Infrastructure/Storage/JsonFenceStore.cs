@@ -43,7 +43,7 @@ public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore>
         {
             _blocked = true;
             logger.LogError(exception, "Could not read groups");
-            return new FenceLoadResult([], Texts.T("Не удалось прочитать группы. Изменения заблокированы, чтобы сохранить исходный файл. Проверьте доступ и перезапустите приложение."), false);
+            return new([], FenceLoadIssue.Unreadable);
         }
     }
 
@@ -78,13 +78,13 @@ public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore>
             File.Move(FilePath, backupPath);
             _blocked = false;
             logger.LogWarning("Corrupt group file preserved");
-            return new FenceLoadResult([], Texts.F("Файл групп повреждён. Исходный файл сохранён: {0}. Можно создавать новые группы.", backupPath));
+            return new([], FenceLoadIssue.CorruptPreserved, backupPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             _blocked = true;
             logger.LogError(exception, "Could not preserve corrupt group file");
-            return new FenceLoadResult([], Texts.T("Файл групп повреждён, и его резервную копию создать не удалось. Изменения заблокированы. Проверьте доступ и перезапустите приложение."), false);
+            return new([], FenceLoadIssue.BackupFailed);
         }
     }
 

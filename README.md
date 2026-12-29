@@ -151,6 +151,8 @@ Wallpaper Engine удалён layered/color-key режим Explorer ListView; и
 
 ## Запуск
 
+Повторный обычный запуск возвращает окно из трея для той же папки данных, учётной записи, сессии Windows и режима. `--Quiet=true`, `--StartInTray=true` и команды восстановления не вызывают окно. Если Windows ограничивает передачу фокуса, выберите открытое окно на панели задач.
+
 ```powershell
 dotnet run --project src/DesktopOrganizer.App -c Release
 ```

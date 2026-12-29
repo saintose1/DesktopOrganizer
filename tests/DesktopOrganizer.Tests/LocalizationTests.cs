@@ -1,4 +1,8 @@
 using System.Net;
+using System.Globalization;
+using DesktopOrganizer.App.ViewModels;
+using DesktopOrganizer.Core.Storage;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Text.RegularExpressions;
 using DesktopOrganizer.Core.Localization;
 
@@ -70,6 +74,44 @@ public sealed partial class LocalizationTests
             Assert.Equal("Выход", Texts.T("Выход"));
         }
         finally { Texts.SetLanguage(original); }
+    }
+
+    private sealed class RecoveredProfile : IFenceStore
+    {
+        public FenceLoadResult Load() => new([], FenceLoadIssue.CorruptPreserved, "fixture.json");
+        public void Save(IReadOnlyCollection<Core.Models.Fence> fences) { }
+    }
+
+    [Fact]
+    public void CurrentSelectionWarningsAndNumbersFollowInterfaceLanguage()
+    {
+        var language = Texts.Language;
+        var culture = CultureInfo.CurrentUICulture;
+        try
+        {
+            Texts.SetLanguage(Texts.Russian);
+            using var vm = new MainWindowViewModel(new RecoveredProfile(), NullLogger<MainWindowViewModel>.Instance);
+            var changes = new List<string?>();
+            vm.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+            int[] counts = [0, 1, 2, 5, 11, 14, 21, 101];
+            string[] forms = ["значков", "значок", "значка", "значков", "значков", "значков", "значок", "значок"];
+            for (var i = 0; i < counts.Length; i++)
+                Assert.Equal($"{counts[i]} {forms[i]}", MainWindowViewModel.IconsText(counts[i]));
+            Assert.Equal("Выберите группу", vm.SelectionLabel);
+            Assert.Contains("fixture.json", vm.LoadWarning);
+            var warning = vm.LoadWarning;
+            CultureInfo.CurrentUICulture = new CultureInfo("ru-RU");
+            Texts.SetLanguage(Texts.English);
+            Assert.Contains(nameof(vm.SelectionLabel), changes);
+            Assert.Contains(nameof(vm.LoadWarning), changes);
+            Assert.NotEqual(warning, vm.LoadWarning);
+            Assert.Contains("fixture.json", vm.LoadWarning);
+            Assert.Equal("Select a group", vm.SelectionLabel);
+            foreach (var n in counts) Assert.Equal(n == 1 ? "1 icon" : $"{n} icons", MainWindowViewModel.IconsText(n));
+            Assert.Equal("Check file access and available disk space.", UiFailure.Describe(new IOException("маркер")));
+            Assert.DoesNotContain("marker", UiFailure.Describe(new InvalidOperationException("marker")));
+        }
+        finally { CultureInfo.CurrentUICulture = culture; Texts.SetLanguage(language); }
     }
 
     [GeneratedRegex(@"Texts\.[TF]\(""((?:[^""\\]|\\.)*)""")]

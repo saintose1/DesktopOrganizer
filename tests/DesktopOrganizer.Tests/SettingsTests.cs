@@ -31,6 +31,7 @@ public sealed class SettingsTests
         vm.IsStartupEnabled = true;
         Assert.False(vm.IsStartupEnabled);
         Assert.True(vm.HasError);
+        Assert.DoesNotContain("write denied", vm.Error);
         Assert.True(notified);
         registration.FailWrite = false;
         vm.IsStartupEnabled = true;
@@ -44,6 +45,7 @@ public sealed class SettingsTests
         var registration = new FakeStartup { FailRead = true };
         var vm = new SettingsViewModel(registration, NullLogger<SettingsViewModel>.Instance);
         Assert.True(vm.HasError);
+        Assert.DoesNotContain("read denied", vm.Error);
         registration.FailRead = false;
         registration.Enabled = true;
         vm.Refresh();

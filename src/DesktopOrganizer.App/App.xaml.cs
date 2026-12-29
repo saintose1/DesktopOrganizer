@@ -26,6 +26,7 @@ public partial class App : Application
     private Mutex? _instanceMutex, _desktopLease;
     private bool _ownsMutex, _sessionEnding;
     private ProgramSearchWindow? _searchWindow;
+    private CancellationTokenSource? _activation;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -61,11 +62,15 @@ public partial class App : Application
             _instanceMutex = new Mutex(true, $"Local\\DesktopOrganizer-{storageKey}", out _ownsMutex);
             var restoreHidden = bool.TryParse(builder.Configuration["RestoreHidden"], out var restore) && restore;
             quiet |= bool.TryParse(builder.Configuration["Quiet"], out var silent) && silent;
+            var startInTray = bool.TryParse(builder.Configuration["StartInTray"], out var trayOnly) && trayOnly;
+            var endpoint = ProfileActivation.Name(storageKey, noDesktop);
             if (!_ownsMutex)
             {
-                if (!quiet) MessageBox.Show(restoreHidden
-                    ? Texts.T("Сначала закройте DesktopOrganizer через трей → «Выход»: он сам вернёт скрытые ярлыки.")
-                    : Texts.T("DesktopOrganizer уже запущен для этой папки данных."), "DesktopOrganizer");
+                var activate = ShouldActivate(restoreHidden, maintenance, quiet, startInTray);
+                if ((!quiet && restoreHidden) || (activate && !await ProfileActivation.RequestAsync(endpoint)))
+                    MessageBox.Show(restoreHidden
+                        ? Texts.T("Сначала закройте DesktopOrganizer через трей → «Выход»: он сам вернёт скрытые ярлыки.")
+                        : Texts.T("DesktopOrganizer уже запущен для этой папки данных."), "DesktopOrganizer");
                 Shutdown(restoreHidden || maintenance ? 2 : 0);
                 return;
             }
@@ -113,12 +118,19 @@ public partial class App : Application
                 ShutdownMode = ShutdownMode.OnMainWindowClose;
                 MainWindow = _host.Services.GetRequiredService<MainWindow>();
                 MainWindow.Show();
+                _ = ListenForActivationAsync(endpoint, () =>
+                {
+                    if (MainWindow is not { IsVisible: true } window) return false;
+                    if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                    window.Activate();
+                    return true;
+                });
                 return;
             }
 
             var tray = _host.Services.GetRequiredService<TrayApplicationService>();
             tray.Start();
-            var startInTray = bool.TryParse(builder.Configuration["StartInTray"], out var trayOnly) && trayOnly;
+            _ = ListenForActivationAsync(endpoint, tray.TryActivate);
             if (!startInTray) tray.ShowWindow();
             var desktop = _host.Services.GetRequiredService<DesktopIntegrationService>();
             var vm = _host.Services.GetRequiredService<MainWindowViewModel>();
@@ -134,12 +146,32 @@ public partial class App : Application
         {
             _logger?.LogCritical(exception, "DesktopOrganizer failed to start");
             if (!quiet) MessageBox.Show(
-                Texts.F("Не удалось запустить DesktopOrganizer.\n{0}", exception.Message),
+                Texts.F("Не удалось запустить DesktopOrganizer.\n{0}", UiFailure.Describe(exception)),
                 "DesktopOrganizer",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
             Shutdown(1);
         }
+    }
+
+    internal static bool ShouldActivate(bool restore, bool maintenance, bool quiet, bool startInTray) =>
+        !restore && !maintenance && !quiet && !startInTray;
+
+    private async Task ListenForActivationAsync(string endpoint, Func<bool> show)
+    {
+        _activation = new();
+        var token = _activation.Token;
+        try
+        {
+            await ProfileActivation.ListenAsync(endpoint, cancellation => Dispatcher.InvokeAsync(() =>
+            {
+                if (_sessionEnding || Dispatcher.HasShutdownStarted || cancellation.IsCancellationRequested) return false;
+                try { return show(); }
+                catch (Exception error) { _logger?.LogWarning(error, "Window activation failed"); return false; }
+            }, System.Windows.Threading.DispatcherPriority.Normal, cancellation).Task, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) { _logger?.LogWarning(error, "Window activation listener unavailable"); }
     }
 
     internal static string ResolveStorage(string? directory, bool noDesktop)
@@ -190,6 +222,8 @@ public partial class App : Application
     {
         try
         {
+            _activation?.Cancel();
+            _activation?.Dispose();
             _logger?.LogInformation("DesktopOrganizer shutting down");
             if (!_sessionEnding) _host?.Services.GetService<MainWindowViewModel>()?.FlushAppearanceChanges();
             _host?.Services.GetService<TrayApplicationService>()?.Dispose();

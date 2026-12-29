@@ -36,7 +36,7 @@ internal static class AnimationCadenceSmoke
         using var desktop = new DesktopIntegrationService(host, new(), NullLogger<DesktopIntegrationService>.Instance, settings: settings);
         using var vm = new MainWindowViewModel(store, NullLogger<MainWindowViewModel>.Instance, desktop, settings);
         desktop.Start();
-        if (!desktop.Connection.Connected) throw new InvalidOperationException(desktop.Connection.Error);
+        if (!desktop.Connection.Connected) throw new InvalidOperationException($"{desktop.Connection.Failure} (HRESULT={desktop.Connection.HResult:X8})");
         Action<Fence> toggle = host.NotifyCollapse;
         var stableHwnd = DesktopDiagnostics.Inspect(host.Handles!).Single(s => s.Caption.EndsWith("Cadence probe", StringComparison.Ordinal)).Hwnd;
         var results = new List<object>();

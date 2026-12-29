@@ -74,11 +74,11 @@ public sealed partial class MainWindowViewModel
         if (target is null) { Error = Texts.T("Выберите группу для правила."); return; }
         IReadOnlyList<string> added;
         try { added = FenceAutoSort.Parse(NewRuleMask); }
-        catch (ArgumentException exception) { Error = exception.Message; return; }
+        catch (ArgumentException) { Error = UiFailure.InvalidRule; return; }
         if (added.Count == 0) { Error = Texts.T("Введите маску, например *.pdf"); return; }
         var merged = target.AutoSort.Concat(added).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         try { if (!ApplyAutoSort(target, merged)) return; }
-        catch (ArgumentException exception) { Error = exception.Message; return; }
+        catch (ArgumentException) { Error = UiFailure.InvalidRule; return; }
         Error = "";
         NewRuleMask = "";
         RefreshRules();

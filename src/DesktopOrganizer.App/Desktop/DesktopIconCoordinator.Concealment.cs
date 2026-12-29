@@ -1,6 +1,5 @@
 using System.Windows.Threading;
 using DesktopOrganizer.Core.Desktop;
-using DesktopOrganizer.Core.Localization;
 using DesktopOrganizer.Core.Models;
 using Microsoft.Extensions.Logging;
 
@@ -21,7 +20,7 @@ public sealed partial class DesktopIconCoordinator
         {
             _logger.LogWarning("Incomplete reveal. Requested={Requested}, restored={Restored}, verified={Verified}",
                 e.Requested, e.AttributesRestored, e.PositionVerified);
-            SetStatus(Texts.T("Часть значков не удалось вернуть. Проверьте доступ к файлам и повторите восстановление."));
+            SetNotice(DesktopNotice.PartialRestore);
         }
     }
 

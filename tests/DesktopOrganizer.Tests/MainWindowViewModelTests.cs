@@ -205,7 +205,7 @@ public sealed class MainWindowViewModelTests
         desktop.Gesture(original, InteractionPhase.Completed);
         Assert.Equal(0, store.SaveCount);
         var readOnlyDesktop = new RecordingDesktop();
-        using var readOnly = new MainWindowViewModel(new FakeStore { Result = new([original], "Locked", false) },
+        using var readOnly = new MainWindowViewModel(new FakeStore { Result = new([original], FenceLoadIssue.Unreadable) },
             NullLogger<MainWindowViewModel>.Instance, readOnlyDesktop);
         Assert.False(readOnlyDesktop.Enabled);
         readOnlyDesktop.Gesture(original, InteractionPhase.Started);
@@ -268,13 +268,13 @@ public sealed class MainWindowViewModelTests
         using var vm = new MainWindowViewModel(new FakeStore(), NullLogger<MainWindowViewModel>.Instance, desktop);
         var changes = new List<string?>();
         vm.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
-        desktop.Change(new(true, 2, "Host=0x1234"));
-        Assert.Contains("Connected", vm.DesktopStatus);
-        Assert.Contains("Surfaces: 2", vm.DesktopStatus);
-        Assert.Equal("Host=0x1234", vm.DesktopDiagnostics);
-        Assert.Contains(nameof(vm.DesktopStatus), changes);
-        desktop.Change(new(false, 0, "Host missing"));
-        Assert.Contains("Disconnected", vm.DesktopStatus);
+        desktop.Change(new(true, 2) { Readiness = DesktopReadiness.Ready });
+        Assert.Equal(DesktopReadiness.Ready, vm.Readiness);
+        Assert.Equal(MainWindowViewModel.Describe(DesktopReadiness.Ready), vm.ConnectionLabel);
+        Assert.Contains(nameof(vm.ConnectionLabel), changes);
+        Assert.Contains(nameof(vm.Readiness), changes);
+        desktop.Change(new(false, 0, DesktopFailure.Discovery));
+        Assert.Equal(MainWindowViewModel.Describe(DesktopReadiness.Discovering), vm.ConnectionLabel);
     }
 
     [Theory]
@@ -347,7 +347,7 @@ public sealed class MainWindowViewModelTests
 
     private sealed class RecordingDesktop : IDesktopIntegration
     {
-        public DesktopConnection Connection { get; private set; } = new(false, 0, "");
+        public DesktopConnection Connection { get; private set; } = new(false, 0);
         public IReadOnlyList<Fence> Last { get; private set; } = [];
         public event EventHandler? ConnectionChanged;
         public event EventHandler<FenceInteractionEventArgs>? Interaction;
@@ -455,12 +455,13 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(original, Assert.Single(vm.Fences));
         Assert.Equal(original, vm.SelectedFence);
         Assert.True(vm.HasError);
+        Assert.DoesNotContain("Test write error", vm.Error);
     }
 
     [Fact]
     public void ReadFailureDisablesAllMutationCommands()
     {
-        using var vm = ViewModel(new FakeStore { Result = new FenceLoadResult([], "Cannot read", false) });
+        using var vm = ViewModel(new FakeStore { Result = new FenceLoadResult([], FenceLoadIssue.Unreadable) });
         Assert.True(vm.HasLoadWarning);
         Assert.False(vm.CreateCommand.CanExecute(null));
         vm.CreateCommand.Execute(null);
@@ -470,7 +471,7 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public void CorruptionWarningDoesNotPreventCreatingNewGroups()
     {
-        using var vm = ViewModel(new FakeStore { Result = new FenceLoadResult([], "Recovered") });
+        using var vm = ViewModel(new FakeStore { Result = new FenceLoadResult([], FenceLoadIssue.CorruptPreserved, "backup") });
         Assert.True(vm.HasLoadWarning);
         vm.CreateCommand.Execute(null);
         Assert.Single(vm.Fences);

@@ -14,7 +14,7 @@ public sealed class FenceAppearanceViewModel(Action<string, FenceAppearance> pre
     private bool _bold, _italic;
     private FenceTitleAlignment _alignment;
     private string _textColor = FenceAppearance.Default.TextColor, _headerColor = FenceAppearance.Default.HeaderColor,
-        _bodyColor = FenceAppearance.Default.BodyColor, _borderColor = FenceAppearance.Default.BorderColor, _error = "";
+        _bodyColor = FenceAppearance.Default.BodyColor, _borderColor = FenceAppearance.Default.BorderColor;
     private double _headerOpacity = FenceAppearance.Default.HeaderOpacity, _bodyOpacity = FenceAppearance.Default.BodyOpacity,
         _borderOpacity = FenceAppearance.Default.BorderOpacity;
     private static readonly Lazy<IReadOnlyList<string>> InstalledFonts = new(() =>
@@ -36,8 +36,23 @@ public sealed class FenceAppearanceViewModel(Action<string, FenceAppearance> pre
     private RelayCommand? _reset;
     public RelayCommand ResetAppearanceCommand => _reset ??= new(() => { Apply(Name, FenceAppearance.Default); Update(); });
     public IReadOnlyList<FenceTitleAlignment> Alignments { get; } = Enum.GetValues<FenceTitleAlignment>();
-    public string Error { get => _error; private set { if (SetProperty(ref _error, value)) OnPropertyChanged(nameof(HasError)); } }
-    public bool HasError => Error.Length > 0;
+    private enum Problem { None, Name, Size, Style }
+    private Problem _problem;
+    public string Error => _problem switch
+    {
+        Problem.Name => UiFailure.InvalidName,
+        Problem.Size => Texts.T("Размер шрифта: введите число от 8 до 28."),
+        Problem.Style => Texts.T("Проверьте название шрифта, размер от 8 до 28 и цвета в формате #RRGGBB."),
+        _ => ""
+    };
+    public bool HasError => _problem != Problem.None;
+    private void SetProblem(Problem problem)
+    {
+        if (_problem == problem) return;
+        _problem = problem;
+        OnPropertyChanged(nameof(Error));
+        OnPropertyChanged(nameof(HasError));
+    }
     public string Name { get => _name; set { if (SetProperty(ref _name, value)) Update(); } }
     public string FontFamily { get => _fontFamily; set { if (value is not null && SetProperty(ref _fontFamily, value)) Update(); } }
     public string FontSize { get => _fontSize; set { if (SetProperty(ref _fontSize, value)) Update(); } }
@@ -68,11 +83,12 @@ public sealed class FenceAppearanceViewModel(Action<string, FenceAppearance> pre
             _name = name; _fontFamily = a.FontFamily; _fontSize = a.FontSize.ToString("G", CultureInfo.CurrentCulture);
             _bold = a.Bold; _italic = a.Italic; _alignment = a.Alignment;
             _textColor = a.TextColor; _headerColor = a.HeaderColor; _bodyColor = a.BodyColor; _borderColor = a.BorderColor;
-            _headerOpacity = a.HeaderOpacity; _bodyOpacity = a.BodyOpacity; _borderOpacity = a.BorderOpacity; _error = "";
+            _headerOpacity = a.HeaderOpacity; _bodyOpacity = a.BodyOpacity; _borderOpacity = a.BorderOpacity; _problem = Problem.None;
             OnPropertyChanged(string.Empty);
         }
         finally { _loading = false; }
     }
+    internal void RefreshValidation() { if (HasError) OnPropertyChanged(nameof(Error)); }
     private void Update()
     {
         if (_loading) return;
@@ -80,11 +96,17 @@ public sealed class FenceAppearanceViewModel(Action<string, FenceAppearance> pre
         {
             if (!(double.TryParse(FontSize, NumberStyles.Float, CultureInfo.CurrentCulture, out var size) ||
                 double.TryParse(FontSize, NumberStyles.Float, CultureInfo.InvariantCulture, out size)))
-                throw new ArgumentException(Texts.T("Размер шрифта: введите число от 8 до 28."));
+            {
+                SetProblem(Problem.Size);
+                return;
+            }
             var appearance = new FenceAppearance(FontFamily, size, Bold, Italic, Alignment, TextColor,
                 HeaderColor, HeaderOpacity, BodyColor, BodyOpacity, BorderColor, BorderOpacity);
-            preview(Name, appearance); Error = "";
+            preview(Name, appearance); SetProblem(Problem.None);
         }
-        catch (ArgumentException error) { Error = error.Message; }
+        catch (ArgumentException error)
+        {
+            SetProblem(error.ParamName == "name" ? Problem.Name : Problem.Style);
+        }
     }
 }

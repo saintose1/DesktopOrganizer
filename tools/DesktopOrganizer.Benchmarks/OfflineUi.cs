@@ -55,6 +55,17 @@ internal sealed class OfflineUi : IFenceStore
                         Layout();
                         if (title.HorizontalAlignment.ToString() != alignment.ToString()) throw new InvalidOperationException("Preview alignment.");
                     }
+                    var label = Descendants<TextBlock>(root).Single(t => t.Name == "SelectionLabel");
+                    vm.SelectedFence = null;
+                    Layout();
+                    if (label.Text != Texts.T("Выберите группу")) throw new InvalidOperationException("Missing empty selection.");
+                    Texts.SetLanguage(language == Texts.Russian ? Texts.English : Texts.Russian);
+                    Layout();
+                    if (label.Text != Texts.T("Выберите группу")) throw new InvalidOperationException("Stale selection language.");
+                    Texts.SetLanguage(language);
+                    vm.SelectedFence = vm.Fences.Single();
+                    Layout();
+                    if (label.Text != "Fixture") throw new InvalidOperationException("Stale group name.");
                     vm.OpenRulesCommand.Execute(null);
                     Layout();
                     vm.OpenSettingsCommand.Execute(null);

@@ -34,7 +34,7 @@ public sealed class TrayApplicationService : IDisposable
         _lifetime = new(Show, Release, async () =>
         {
             if (!_viewModel.FlushAppearanceChanges())
-                throw new InvalidOperationException(Texts.T("Не удалось сохранить оформление группы. Повторите выход после устранения ошибки записи."));
+                throw new ExitBlockedException(ExitBlock.Appearance);
             if (_window is not null) _window.IsEnabled = false;
             try
             {
@@ -48,9 +48,9 @@ public sealed class TrayApplicationService : IDisposable
         {
             logger.LogError(error, "Graceful tray exit failed; application remains running");
             if (_window is { IsVisible: true } owner)
-                MessageBox.Show(owner, Texts.T("Не удалось завершить работу безопасно. Приложение продолжает работать.\n") + error.Message,
+                MessageBox.Show(owner, Texts.T("Не удалось завершить работу безопасно. Приложение продолжает работать.\n") + UiFailure.Describe(error),
                     "DesktopOrganizer", MessageBoxButton.OK, MessageBoxImage.Error);
-            else MessageBox.Show(Texts.T("Не удалось завершить работу безопасно. Приложение продолжает работать.\n") + error.Message,
+            else MessageBox.Show(Texts.T("Не удалось завершить работу безопасно. Приложение продолжает работать.\n") + UiFailure.Describe(error),
                 "DesktopOrganizer", MessageBoxButton.OK, MessageBoxImage.Error);
         });
     }
@@ -92,6 +92,13 @@ public sealed class TrayApplicationService : IDisposable
         if (_failures == 3) _lifetime.Open();
     }
     public void ShowWindow() => _lifetime.Open();
+    internal bool TryActivate()
+    {
+        if (!_started || !_lifetime.CanOpen) return false;
+        _releasing = false;
+        ShowWindow();
+        return _window?.IsVisible == true;
+    }
     private void Show()
     {
         _viewModel.SetViewOpen(true);
@@ -113,7 +120,7 @@ public sealed class TrayApplicationService : IDisposable
         _viewModel.FlushAppearanceChanges();
         _releasing = true;
         var window = _window;
-        window.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(window.Close));
+        window.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => { if (_releasing && _window == window) window.Close(); }));
     }
     private void OnClosing(object? sender, CancelEventArgs args)
     {

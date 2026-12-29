@@ -10,7 +10,7 @@
   </UserControl.Resources>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="0,0,10,0">
-      <TextBlock Text="{Binding SelectedFence.Name, TargetNullValue={l:Tr 'Выберите группу'}, FallbackValue={l:Tr 'Выберите группу'}}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,14" />
+      <TextBlock x:Name="SelectionLabel" Text="{Binding SelectionLabel}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,14" />
       <StackPanel IsEnabled="{Binding CanEdit}">
         <StackPanel DataContext="{Binding AppearanceEditor}">
           <DockPanel Margin="0,0,0,8">

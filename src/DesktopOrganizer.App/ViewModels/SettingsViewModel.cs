@@ -80,6 +80,7 @@ public sealed class SettingsViewModel : ObservableObject
         {
             SavePreferences(new(AutoExpandOnHover, ExpandAnimationSeconds, CollapseAnimationSeconds, language, _currentPreferences.Theme, _currentPreferences.ConcealCollapsedItems));
             Texts.SetLanguage(language);
+            FeedbackError = null;
         }
         catch (Exception error) { ReportPreferences(error); }
         OnPropertyChanged(nameof(IsRussian)); OnPropertyChanged(nameof(IsEnglish));
@@ -136,12 +137,12 @@ public sealed class SettingsViewModel : ObservableObject
     private void ReportPreferences(Exception error)
     {
         _logger.LogError(error, "Could not read or update application preferences");
-        Error = Texts.T("Не удалось прочитать или сохранить настройки. ") + error.Message;
+        Error = Texts.T("Не удалось прочитать или сохранить настройки. ") + UiFailure.Describe(error);
     }
     private void Report(Exception error)
     {
         _logger.LogError(error, "Could not read or update current-user autostart");
-        Error = Texts.T("Не удалось изменить или прочитать автозапуск. ") + error.Message;
+        Error = Texts.T("Не удалось изменить или прочитать автозапуск. ") + UiFailure.Describe(error);
     }
     private void OpenBugReport()
     {

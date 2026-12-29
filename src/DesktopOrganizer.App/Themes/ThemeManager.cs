@@ -10,7 +10,6 @@ public static class ThemeManager
     private static string? _preference;
     private static bool _watching;
     public static bool IsLight { get; private set; }
-    public static event Action? Changed;
 
     internal static ResourceDictionary Palette(bool light, bool contrast)
     {
@@ -50,7 +49,6 @@ public static class ThemeManager
         if (existing is null) merged.Insert(0, dictionary);
         else merged[merged.IndexOf(existing)] = dictionary;
         foreach (Window window in application.Windows) UpdateChrome(window);
-        Changed?.Invoke();
     }
 
     private static void OnPreference(object sender, UserPreferenceChangedEventArgs args) =>

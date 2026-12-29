@@ -1,4 +1,3 @@
-using DesktopOrganizer.Core.Localization;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Threading;
@@ -59,9 +58,9 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private bool _interactionAllowed = true;
     private PresentationPhase _phase;
     public bool IsPresentingTransition => _phase == PresentationPhase.Transition;
-    private string? _lastError;
+    private int? _lastError;
     public IReadOnlyList<DesktopArea> WorkAreas => _host.WorkAreas;
-    public DesktopConnection Connection { get; private set; } = new(false, 0, "Desktop discovery pending");
+    public DesktopConnection Connection { get; private set; } = new(false, 0, DesktopFailure.Discovery);
     public event EventHandler? ConnectionChanged;
     public event EventHandler<FenceInteractionEventArgs>? Interaction;
     public event EventHandler<FenceStateChangeRequest>? StateChangeRequested;
@@ -333,7 +332,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         }
         finally { EndTransition(); }
     }
-    private void OnIconStatusChanged(object? sender, EventArgs args) => Publish(Connection with { IconStatus = _icons?.Status ?? "" });
+    private void OnIconStatusChanged(object? sender, EventArgs args) => Publish(Connection);
     private void OnVisualChanged(Guid id)
     {
         if (_phase != PresentationPhase.Idle || !_indices.TryGetValue(id, out var index) || !_rendered.TryGetValue(id, out var state)) return;
@@ -460,7 +459,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             });
             if (!_disposed && next.IsCollapsed) _icons?.KeepParkedForRepeatToggle(next.Id);
         }
-        catch (Exception error) { hover?.Presented(temporaryExpanded); _logger.LogWarning(error, "Fence hide/show failed and original presentation was requested"); Publish(Connection with { Error = error.Message }); }
+        catch (Exception error) { hover?.Presented(temporaryExpanded); _logger.LogWarning(error, "Fence hide/show failed and original presentation was requested"); Publish(Connection with { Failure = DesktopFailure.Transition, HResult = error.HResult }); }
         finally { EndTransition(); }
     }
     public event Action<DesktopPoint>? SearchRequested;
@@ -581,7 +580,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     public void ShowDesktop()
     {
         try { DesktopShell.ShowDesktop(); }
-        catch (Exception exception) { _logger.LogError(exception, "Show Desktop failed"); Publish(Connection with { Error = exception.Message }); }
+        catch (Exception exception) { _logger.LogError(exception, "Show Desktop failed"); Publish(Connection with { Failure = DesktopFailure.ShowDesktop, HResult = exception.HResult }); }
     }
     private void RenderFence(Fence fence, DesktopArea area, double scale, bool live = false, double? visibleHeight = null)
     {
@@ -619,16 +618,16 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             if ((discover && !_host.Connect()) || _host.Handles is null)
             {
                 _rendered.Clear(); _renderer.Clear(); _surfacesDirty = true;
-                Publish(new(false, 0, _host.Diagnostics, "No validated desktop host; retrying", _icons?.Status ?? "")); return;
+                Publish(new(false, 0, DesktopFailure.Discovery)); return;
             }
             // Fast path for the 2s health tick when Explorer handles, desktop geometry, and all surfaces are unchanged.
-            if (!_surfacesDirty && Connection.Connected && _lastError is null) { Publish(Connection); return; }
+            if (!_surfacesDirty && Connection.Connected && Connection.Failure is null && _lastError is null) { Publish(Connection); return; }
             var area = _host.GetArea();
             // During fullscreen Alt-Tab, display mode changes, or lock screen, Explorer can transiently
             // report an empty client rect; keep existing surfaces rather than tearing them down and recreating.
             if (area.Width <= 0 || area.Height <= 0) return;
             var visible = new HashSet<Guid>(_fences.Length);
-            string? renderError = null;
+            int? renderError = null;
             var availabilityChanged = false;
             foreach (var fence in _fences)
             {
@@ -645,7 +644,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
                 catch (Exception error)
                 {
                     availabilityChanged |= _failedSurfaces.Add(fence.Id);
-                    renderError = error.Message;
+                    renderError = error.HResult;
                     if (_lastError != renderError) _logger.LogWarning(error, "Single Fence render deferred");
                     _rendered.Remove(fence.Id); _renderer.Remove(fence.Id);
                     try { _host.Remove(fence.Id); }
@@ -661,15 +660,15 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             _surfacesDirty = renderError is not null;
             _host.FlushDamage();
             _renderer.TrimGraphicsCache();
-            Publish(new(true, _host.SurfaceCount, _host.Handles!.ToString(), renderError, IconStatus: _icons?.Status ?? ""));
+            Publish(new(true, _host.SurfaceCount, renderError is null ? null : DesktopFailure.Rendering, renderError));
         }
         catch (Exception exception)
         {
-            if (_lastError != exception.Message) _logger.LogError(exception, "Desktop surfaces unavailable; retrying");
-            _lastError = exception.Message;
+            if (_lastError != exception.HResult) _logger.LogError(exception, "Desktop surfaces unavailable; retrying");
+            _lastError = exception.HResult;
             try { _host.Clear(); } catch (Exception cleanupError) { _logger.LogWarning(cleanupError, "Desktop cleanup failed"); }
             _rendered.Clear(); _renderer.Clear(); _surfacesDirty = true;
-            Publish(new(false, 0, _host.Diagnostics, exception.Message, _icons?.Status ?? ""));
+            Publish(new(false, 0, DesktopFailure.Rendering, exception.HResult));
         }
         finally { _reconciling = false; }
     }
@@ -677,9 +676,10 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     {
         var readiness = _icons?.Readiness ?? DesktopReadiness.Unavailable;
         if (!state.Connected) readiness = DesktopReadiness.Discovering;
-        else if (state.Error is not null || !_interactionAllowed) readiness = DesktopReadiness.Unavailable;
+        else if (state.Failure is not null || !_interactionAllowed) readiness = DesktopReadiness.Unavailable;
         else if (readiness == DesktopReadiness.Ready && !_host.CanClip) readiness = DesktopReadiness.Fallback;
-        if (state.Readiness != readiness) state = state with { Readiness = readiness };
+        var notice = _icons?.Notice ?? DesktopNotice.None;
+        if (state.Readiness != readiness || state.Notice != notice) state = state with { Readiness = readiness, Notice = notice };
         if (state == Connection) return;
         Connection = state;
         _logger.LogInformation("Desktop integration: Connected={Connected} Surfaces={Count} Readiness={Readiness}",
@@ -719,7 +719,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
             while (_phase != PresentationPhase.Idle)
             {
                 if (Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(10))
-                    throw new InvalidOperationException(Texts.T("Дождитесь завершения изменения Fence и повторите выход."));
+                    throw new ExitBlockedException(ExitBlock.Gesture);
                 await Task.Delay(20);
             }
             // ViewModel has already persisted every completed gesture and accepted command.

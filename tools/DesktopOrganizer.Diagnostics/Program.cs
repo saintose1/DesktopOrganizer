@@ -262,7 +262,7 @@ if (args.Length == 1 && args[0] is "--icons" or "--position-roundtrip" or "--off
 {
     using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
     var snapshot = await icons.ReadAsync();
-    Console.WriteLine(JsonSerializer.Serialize(new { snapshot.Connected, snapshot.CanPosition, Count = snapshot.Icons.Count, snapshot.Metrics, HasError = snapshot.Error != null }));
+    Console.WriteLine(JsonSerializer.Serialize(new { snapshot.Connected, snapshot.CanPosition, snapshot.AutoArrange, snapshot.GridSuspended, Count = snapshot.Icons.Count, snapshot.Metrics, HasError = snapshot.Error != null }));
     if (!DesktopDiagnostics.Complete(snapshot)) return 1;
     if (args[0] == "--icons") return 0;
     await using var fixtures = await ProbeItems.CreateAsync(icons, 1);

@@ -4,8 +4,12 @@ namespace DesktopOrganizer.Core.Desktop;
 
 public enum DesktopReadiness { Discovering, Reading, AutoArrange, Unavailable, Fallback, RecoveryFailed, Ready }
 
-public sealed record DesktopConnection(bool Connected, int SurfaceCount, string Diagnostics, string? Error = null, string IconStatus = "")
+public enum DesktopFailure { Discovery, Rendering, ShowDesktop, Transition }
+public enum DesktopNotice { None, Capacity, UnconfirmedDrop, PartialRestore, PositionFailed }
+
+public sealed record DesktopConnection(bool Connected, int SurfaceCount, DesktopFailure? Failure = null, int? HResult = null)
 {
+    public DesktopNotice Notice { get; init; }
     public DesktopReadiness Readiness { get; init; }
 }
 public sealed class FenceStateChangeRequest(IReadOnlyList<Fence> fences) : EventArgs

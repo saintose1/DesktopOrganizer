@@ -1,4 +1,4 @@
-using DesktopOrganizer.Core.Localization;
+using DesktopOrganizer.App.ViewModels;
 using System.Buffers;
 using System.Collections;
 using System.Diagnostics;
@@ -66,7 +66,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             if (!value && _timer.IsEnabled) RequestObservation(DispatcherPriority.Input);
         }
     }
-    private string? _lastMoveError;
+    private int? _lastMoveError;
     public bool Enabled { get; set; } = true;
     private bool _concealWhenIdle;
     /// <summary>True also hides the just-collapsed group while the pointer is still over its header.</summary>
@@ -90,7 +90,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         StatusChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public string Status { get; private set; } = "Desktop icons: discovery pending";
+    internal DesktopNotice Notice { get; private set; }
     public event EventHandler? StatusChanged;
     public event Action? GestureSettled;
     public DesktopIconCoordinator(IDesktopIconService icons, Win32DesktopHost host, ILogger<DesktopIconCoordinator> logger,
@@ -313,10 +313,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             // An idle read started before a complete fast drag must not consume that newer drop.
             if (Busy() || _explorerGesture.Sequence != sequence) { RequestObservation(DispatcherPriority.Input); return; }
             if (snapshot.Error is not null || !snapshot.Connected) SetReadiness(Assess(snapshot));
-        SetStatus($"Desktop icons: {(snapshot.Connected ? snapshot.Icons.Count.ToString() : "Disconnected")}" +
-                (snapshot.Error is null ? snapshot.Notice is null ? "" : " · " + snapshot.Notice : " · " + snapshot.Error));
             if (!snapshot.Connected) { _host.InvalidateInventory(); _previousMissing.Clear(); _initialized = false; _positioningAvailable = false; return; }
-            // Retain the last complete snapshot and readiness through transient Explorer enumeration failures.
+            // Keep the last complete snapshot during transient Explorer enumeration failures.
             // Shell membership changes often make one enumeration inconsistent; retry soon, not at the safety poll.
             if (snapshot.Error is not null)
             {
@@ -341,8 +339,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             _host.SetIcons(_matched);
             var count = matched.Count + ConcealedIds().Count(id => !matched.ContainsKey(id));
             if (_host.ConfigureLayout(_fences.Count, count) || metricsChanged) LayoutChanged?.Invoke();
-            if (_host.CapacityExceeded)
-                SetStatus(Texts.T("Превышен лимит прокрутки. Группы развёрнуты по высоте содержимого."));
+            SetNotice(_host.CapacityExceeded ? DesktopNotice.Capacity : DesktopNotice.None);
             ClampScrollOffsets();
             SyncShellHook(repaint: republish);
             var available = Enabled && _host.PresentationConnected && snapshot.CanPosition && snapshot.Error is null;
@@ -379,7 +376,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
                 await ReconcileDropAsync(external);
                 return;
             }
-            SetStatus(Texts.T("Для добавления перетащите значок с рабочего стола в группу."));
+            SetNotice(DesktopNotice.UnconfirmedDrop);
         }
         if (available) await AutoSortNewItemsAsync(snapshot);
             if (available) await SettleConcealmentAsync();
@@ -391,7 +388,6 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             SetReadiness(DesktopReadiness.Unavailable);
             _host.Trace.Mark("Reconciliation.failure");
             _logger.LogWarning(exception, "Desktop icon reconciliation failed; durable assignment was not advanced");
-            SetStatus("Desktop icons: " + exception.Message);
             if (_explorerGesture.Phase == ExplorerGesturePhase.PostDropReconciliation) CompleteGesture(sequence);
         }
         finally
@@ -610,7 +606,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             foreach (var target in FenceIconLayout.ChangedTargets(targets.Concat(orphaned).ToArray(), _matched.Values.ToArray())) batch.Add(target);
             Enqueue(batch);
         }
-        catch (Exception error) { _logger.LogWarning(error, "Could not prepare desktop icon restoration"); SetStatus("Desktop icons: " + error.Message); }
+        catch (Exception error) { _logger.LogWarning(error, "Could not prepare desktop icon restoration"); SetReadiness(DesktopReadiness.RecoveryFailed); }
     }
     private void PrepareRecovery(IReadOnlyList<DesktopIconTarget> next, DesktopIconSnapshot? basis = null)
     {
@@ -632,7 +628,6 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         catch (Exception error)
         {
             _logger.LogError(error, "Committed layout retained its recovery plan; finalization will be retried");
-            SetStatus("Desktop icons: " + error.Message);
         }
     }
 
@@ -723,8 +718,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         }
         catch (Exception exception)
         {
-            if (_lastMoveError != exception.Message) _logger.LogWarning(exception, "Could not position desktop icons; recovery journal retained");
-            _lastMoveError = exception.Message; SetStatus("Desktop icons: " + exception.Message);
+            if (_lastMoveError != exception.HResult) _logger.LogWarning(exception, "Could not position desktop icons; recovery journal retained");
+            _lastMoveError = exception.HResult; SetNotice(DesktopNotice.PositionFailed);
             _idle?.TrySetException(exception); _pending?.Completion?.TrySetException(exception);
             _pending?.Dispose(); _pending = null; _initialized = false;
         }
@@ -741,7 +736,12 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         }
         return true;
     }
-    private void SetStatus(string status) { if (status == Status) return; Status = status; StatusChanged?.Invoke(this, EventArgs.Empty); }
+    private void SetNotice(DesktopNotice notice)
+    {
+        if (Notice == notice) return;
+        Notice = notice;
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
     private bool _exitRevealIncomplete;
     public bool RecoveryPending => _exitRevealIncomplete || _concealment?.HasPendingRecovery == true || _recoveryPlan.Pending.Count != 0;
 
@@ -751,7 +751,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         while (_state != CoordinatorState.Idle || _pending is not null || _scheduled is not null || ExplorerBusy())
         {
             if (Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(10))
-                throw new InvalidOperationException(Texts.T("Дождитесь завершения перемещения значков и повторите выход."));
+                throw new ExitBlockedException(ExitBlock.Icons);
             await Task.Delay(20);
         }
         _state = CoordinatorState.Stopping; _timer.Stop(); _releaseTimer.Stop();

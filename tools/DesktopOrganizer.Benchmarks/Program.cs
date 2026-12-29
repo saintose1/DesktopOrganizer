@@ -65,7 +65,7 @@ internal static class Program
         var window = new MainWindow(vm);
         window.Show();
         desktop.Start();
-        if (!desktop.Connection.Connected) { Console.Error.WriteLine(desktop.Connection.Error); window.Close(); return 1; }
+        if (!desktop.Connection.Connected) { Console.Error.WriteLine($"{desktop.Connection.Failure} (HRESULT={desktop.Connection.HResult:X8})"); window.Close(); return 1; }
         Action<FenceInteractionEventArgs> update = host.NotifyInteraction;
         var renderer = new FenceBitmapRenderer();
         Measure("GetArea + GetScale", i => { _ = host.GetArea(); _ = host.GetScale(original); });

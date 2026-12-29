@@ -53,7 +53,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// <summary>Opens the Groups page with the group from an Overview card selected.</summary>
     public ParameterCommand OpenFenceCommand { get; }
     public DesktopReadiness Readiness => _desktop?.Connection.Readiness ?? DesktopReadiness.Discovering;
-    public string ConnectionLabel => Describe(Readiness);
+    public string ConnectionLabel => Readiness is DesktopReadiness.Ready or DesktopReadiness.Fallback
+        ? _desktop?.Connection.Notice switch
+        {
+            DesktopNotice.Capacity => Texts.T("Превышен лимит прокрутки. Группы развёрнуты по высоте содержимого."),
+            DesktopNotice.UnconfirmedDrop => Texts.T("Для добавления перетащите значок с рабочего стола в группу."),
+            DesktopNotice.PartialRestore => Texts.T("Часть значков не удалось вернуть. Проверьте доступ к файлам и повторите восстановление."),
+            DesktopNotice.PositionFailed => Texts.T("Не удалось разместить значки. Повторите попытку."),
+            _ => Describe(Readiness)
+        } : Describe(Readiness);
     internal static string Describe(DesktopReadiness readiness) => readiness switch
     {
         DesktopReadiness.Ready => Texts.T("Рабочий стол подключён"),
@@ -64,15 +72,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         DesktopReadiness.RecoveryFailed => Texts.T("Проверьте доступ к журналу восстановления."),
         _ => Texts.T("Подключение к рабочему столу…")
     };
-    public bool IsDesktopConnected => _desktop?.Connection.Connected == true;
 
     public string Title => Texts.T("DesktopOrganizer — группы");
-    public string DesktopStatus => $"Desktop integration: {(_desktop?.Connection.Connected == true ? "Connected" : "Disconnected")} · Surfaces: {_desktop?.Connection.SurfaceCount ?? 0}";
-    public string IconStatus => _desktop?.Connection.IconStatus ?? "";
-    public string DesktopDiagnostics => _desktop?.Connection.Diagnostics +
-        (string.IsNullOrEmpty(_desktop?.Connection.Error) ? "" : $"\n{_desktop.Connection.Error}");
+    public string SelectionLabel => SelectedFence?.Name ?? Texts.T("Выберите группу");
     public ReadOnlyObservableCollection<Fence> Fences { get; }
-    public string? LoadWarning { get; }
+    private readonly FenceLoadIssue? _loadIssue;
+    private readonly string? _backupPath;
+    public string? LoadWarning => _loadIssue switch
+    {
+        FenceLoadIssue.Unreadable => Texts.T("Не удалось прочитать группы. Изменения заблокированы, чтобы сохранить исходный файл. Проверьте доступ и перезапустите приложение."),
+        FenceLoadIssue.CorruptPreserved => Texts.F("Файл групп повреждён. Исходный файл сохранён: {0}. Можно создавать новые группы.", _backupPath),
+        FenceLoadIssue.BackupFailed => Texts.T("Файл групп повреждён, и его резервную копию создать не удалось. Изменения заблокированы. Проверьте доступ и перезапустите приложение."),
+        _ => null
+    };
     public bool HasLoadWarning => !string.IsNullOrEmpty(LoadWarning);
     public bool HasSelection => SelectedFence is not null;
     public bool CanEdit => HasSelection && _canWrite && _interactionOriginal is null && _desktop?.IsPresentingTransition != true;
@@ -97,6 +109,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             {
                 ResetEditor();
                 OnPropertyChanged(nameof(HasSelection));
+                OnPropertyChanged(nameof(SelectionLabel));
                 OnPropertyChanged(nameof(CanEdit));
                 ApplyCommand.NotifyCanExecuteChanged();
                 DeleteCommand.NotifyCanExecuteChanged();
@@ -152,7 +165,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         var result = store.Load();
         _canWrite = result.CanWrite;
         _desktop?.SetInteractionEnabled(_canWrite);
-        LoadWarning = result.Warning;
+        _loadIssue = result.Warning;
+        _backupPath = result.BackupPath;
         foreach (var fence in result.Fences) _fences.Add(fence);
         _desktop?.SetFences(_fences.ToArray());
         _fences.CollectionChanged += (_, _) =>
@@ -209,7 +223,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 Parse(X, "X"), Parse(Y, "Y"), Parse(Width, Texts.T("Ширина")), Parse(Height, Texts.T("Высота")), SelectedFence.IsCollapsed, SelectedFence.Icons, SelectedFence.Appearance, SelectedFence.AutoSort, SelectedFence.IsSearch);
             replacement = _desktop?.NormalizeFence(SelectedFence, replacement) ?? replacement;
         }
-        catch (ArgumentException exception) { Error = exception.Message; return; }
+        catch (ArgumentException exception)
+        {
+            Error = exception.ParamName == "name" ? UiFailure.InvalidName :
+                Texts.T("Проверьте координаты и размеры. Ширина и высота должны быть больше нуля.");
+            return;
+        }
         var index = _fences.IndexOf(SelectedFence);
         if (index < 0) return;
         var snapshot = _fences.ToArray();
@@ -224,7 +243,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (!FlushAppearanceChanges() || SelectedFence is null) return;
         try { ApplyAutoSort(SelectedFence, FenceAutoSort.Parse(AutoSort)); }
-        catch (ArgumentException exception) { Error = exception.Message; }
+        catch (ArgumentException) { Error = UiFailure.InvalidRule; }
     }
 
     /// <summary>Replaces the auto-sort masks of one group: save first, then update the model (see AGENTS.md).</summary>
@@ -287,7 +306,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         catch (FenceStorageException exception)
         {
             _logger.LogError(exception, "Group command could not be persisted");
-            Error = exception.Message;
+            Error = Texts.T("Не удалось сохранить изменения. Предыдущее состояние сохранено. Проверьте доступ к папке и свободное место, затем повторите действие.");
             return false;
         }
     }
@@ -455,20 +474,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
     private void OnDesktopConnectionChanged(object? sender, EventArgs args)
     {
-        OnPropertyChanged(nameof(DesktopStatus));
         OnPropertyChanged(nameof(ConnectionLabel));
         OnPropertyChanged(nameof(Readiness));
         OnPropertyChanged(nameof(Map));
-        OnPropertyChanged(nameof(IsDesktopConnected));
-        OnPropertyChanged(nameof(DesktopDiagnostics));
-        OnPropertyChanged(nameof(IconStatus));
         ShowDesktopCommand.NotifyCanExecuteChanged();
         NotifyInteractionCommands();
     }
     private void OnLanguageChanged()
     {
-        OnPropertyChanged(nameof(Title)); OnPropertyChanged(nameof(ConnectionLabel)); OnPropertyChanged(nameof(IconStatus));
-        Status = ""; // earlier status lines were in the previous language
+        OnPropertyChanged(nameof(Title)); OnPropertyChanged(nameof(ConnectionLabel)); OnPropertyChanged(nameof(SelectionLabel));
+        OnPropertyChanged(nameof(LoadWarning));
+        AppearanceEditor.RefreshValidation();
+        Status = "";
+        Error = "";
         if (_isViewOpen)
         {
             if (IsOverviewPage) RefreshOverview();

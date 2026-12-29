@@ -24,7 +24,7 @@ public sealed class TrExtension(string text) : MarkupExtension
             Converter = TranslateConverter.Instance, ConverterParameter = Text,
         };
         var target = serviceProvider.GetService(typeof(IProvideValueTarget)) as IProvideValueTarget;
-        // Style/trigger setters take the binding itself; plain CLR properties (e.g. Binding.TargetNullValue) a string.
+        // Use a view model property for live placeholders nested in a Binding.
         if (target?.TargetObject is Setter) return binding;
         if (target?.TargetProperty is not DependencyProperty) return Texts.T(Text);
         return binding.ProvideValue(serviceProvider);
