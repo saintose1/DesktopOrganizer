@@ -14,7 +14,7 @@ catch (Exception error)
 {
     // A missing desktop/tray in a restricted session is a failed diagnostic,
     // not an unhandled .NET crash/dialog on the user's desktop.
-    Console.Error.WriteLine($"DesktopOrganizer diagnostic failed: {error.GetType().Name}: {error.Message}");
+    Console.Error.WriteLine($"DesktopOrganizer diagnostic failed: {DesktopOrganizer.Infrastructure.OperationalLogFormatter.Failure(error)}");
     return 1;
 }
 
@@ -22,7 +22,7 @@ static async Task<int> RunAsync(string[] args)
 {
 var probe = args.FirstOrDefault() is "--isolated-session" or "--shell-hook-probe" or "--redraw-visibility" or
     "--composition-lease" or "--wallpaper-composition-probe" or "--drop-batch-roundtrip" or "--motion-capture" or
-    "--capture-desktop-corner" or "--background-probe" or "--position-roundtrip" or "--offscreen-roundtrip";
+    "--capture-directory" or "--capture-desktop-corner" or "--background-probe" or "--position-roundtrip" or "--offscreen-roundtrip";
 if (probe)
 {
     if (!DesktopDiagnostics.AllowSmoke(ref args)) return 2;
@@ -37,7 +37,12 @@ if (args.Length == 2 && args[0] is "--tray-state" or "--tray-open" or "--tray-ex
     return 0;
 }
 var desktop = discovery.Find();
-if (desktop is null) { Console.Error.WriteLine("No validated Explorer desktop host. " + discovery.LastDiagnostics); return 1; }
+if (desktop is null) { Console.Error.WriteLine("No validated Explorer desktop host."); return 1; }
+if (args is ["--report-preview"])
+{
+    Console.WriteLine(DesktopDiagnostics.ReportPreview(DesktopDiagnostics.Inspect(desktop)));
+    return 0;
+}
 Console.WriteLine(desktop);
 if (args.Length == 1 && args[0] == "--desktop-state")
 {
@@ -255,7 +260,7 @@ if (args.Length == 1 && args[0] is "--icons" or "--position-roundtrip" or "--off
 {
     using var icons = new DesktopIconService(NullLogger<DesktopIconService>.Instance, NullLogger<DesktopDiscovery>.Instance);
     var snapshot = await icons.ReadAsync();
-    Console.WriteLine(JsonSerializer.Serialize(new { snapshot.Connected, snapshot.CanPosition, Count = snapshot.Icons.Count, snapshot.Metrics, snapshot.Error }));
+    Console.WriteLine(JsonSerializer.Serialize(new { snapshot.Connected, snapshot.CanPosition, Count = snapshot.Icons.Count, snapshot.Metrics, HasError = snapshot.Error != null }));
     if (!snapshot.Connected || snapshot.Icons.Count == 0) return 1;
     if (args[0] == "--icons") return 0;
     if (!snapshot.CanPosition) return 1;
@@ -294,7 +299,7 @@ if (args.Length == 2 && args[0] == "--capture-directory")
         var path = Path.Combine(args[1], $"surface-{surface.Hwnd}.png");
         using var file = File.Create(path);
         encoder.Save(file);
-        Console.WriteLine($"Actual screen capture: {path}");
+        Console.WriteLine("Saved requested screen capture.");
     }
 }
 return 0;

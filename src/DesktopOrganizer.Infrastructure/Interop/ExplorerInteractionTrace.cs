@@ -28,12 +28,14 @@ public sealed class ExplorerInteractionTrace(ILogger<ExplorerInteractionTrace> l
     public void Complete(string outcome)
     {
         string timeline;
+        int count;
         lock (_gate)
         {
             if (!_active) return;
             _active = false;
+            count = _points.Count;
             timeline = string.Join("; ", _points.Select(p => p.Stage + "@" + p.Milliseconds.ToString("F3", CultureInfo.InvariantCulture) + "ms" + (p.Count == 0 ? "" : "#" + p.Count)));
         }
-        logger.LogInformation("Explorer gesture trace: Outcome={Outcome}; Timeline={Timeline}", outcome, timeline);
+        logger.LogInformation("Explorer gesture trace: Outcome={Outcome}; Timeline={Timeline} Count={Count}", outcome, timeline, count);
     }
 }

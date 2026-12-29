@@ -42,6 +42,7 @@ public static class DependencyInjection
             .MinimumLevel.Information()
             .Enrich.FromLogContext()
             .WriteTo.File(
+                new OperationalLogFormatter(),
                 Path.Combine(logDirectory, "desktop-organizer-.log"),
                 rollingInterval: RollingInterval.Day,
                 retainedFileCountLimit: 14,

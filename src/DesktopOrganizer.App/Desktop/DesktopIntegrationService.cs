@@ -696,8 +696,8 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
         if (state.Readiness != readiness) state = state with { Readiness = readiness };
         if (state == Connection) return;
         Connection = state;
-        _logger.LogInformation("Desktop integration: {State}; Surfaces={Count}; {Diagnostics}; {Icons}; Error={Error}",
-            state.Connected ? "Connected" : "Disconnected", state.SurfaceCount, state.Diagnostics, state.IconStatus, state.Error);
+        _logger.LogInformation("Desktop integration: Connected={Connected} Surfaces={Count} Readiness={Readiness}",
+            state.Connected, state.SurfaceCount, (int)state.Readiness);
         ConnectionChanged?.Invoke(this, EventArgs.Empty);
     }
     public void Dispose()

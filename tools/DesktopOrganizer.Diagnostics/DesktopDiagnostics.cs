@@ -7,7 +7,7 @@ using DesktopOrganizer.Core.Desktop;
 
 namespace DesktopOrganizer.Infrastructure.Interop;
 
-public sealed record SurfaceDiagnostic(string Hwnd, string Parent, string Root, string Caption,
+public sealed record SurfaceDiagnostic(string Hwnd, string Parent, string Root, [property: System.Text.Json.Serialization.JsonIgnore] string Caption,
     uint ProcessId, bool Visible, bool Child, bool Popup, bool AppWindow, DesktopArea Bounds);
 public sealed record MouseTargetDiagnostic(int X, int Y, string Hwnd, string ClassName, string ExpectedListView);
 public sealed record DesktopInputDiagnostic(int X, int Y, string Capture, int SelectedIcons, bool LeftButtonDown);
@@ -16,6 +16,16 @@ public sealed record DesktopInputDiagnostic(int X, int Y, string Capture, int Se
 [SupportedOSPlatform("windows")]
 public static class DesktopDiagnostics
 {
+    internal static string ReportPreview(IReadOnlyList<SurfaceDiagnostic> surfaces) =>
+        System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Version = typeof(DesktopDiagnostics).Assembly.GetName().Version?.ToString(),
+            WindowsBuild = Environment.OSVersion.Version.Build,
+            SurfaceCount = surfaces.Count,
+            VisibleCount = surfaces.Count(surface => surface.Visible),
+            ChildCount = surfaces.Count(surface => surface.Child)
+        });
+
     internal static bool AllowSmoke(ref string[] args)
     {
         if (args.Length == 0 || args[0] != "--isolated-session")

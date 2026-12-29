@@ -36,13 +36,13 @@ public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore>
         catch (DirectoryNotFoundException) { _blocked = false; return new FenceLoadResult([]); }
         catch (Exception exception) when (exception is JsonException or ArgumentException)
         {
-            logger.LogError(exception, "Invalid group data in {FilePath}", FilePath);
+            logger.LogError(exception, "Invalid group data");
             return RecoverCorruptFile();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             _blocked = true;
-            logger.LogError(exception, "Could not read groups from {FilePath}", FilePath);
+            logger.LogError(exception, "Could not read groups");
             return new FenceLoadResult([], Texts.T("Не удалось прочитать группы. Изменения заблокированы, чтобы сохранить исходный файл. Проверьте доступ и перезапустите приложение."), false);
         }
     }
@@ -65,7 +65,7 @@ public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore>
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
-            logger.LogError(exception, "Could not save groups to {FilePath}", FilePath);
+            logger.LogError(exception, "Could not save groups");
             throw new FenceStorageException(Texts.T("Не удалось сохранить изменения. Предыдущее состояние сохранено. Проверьте доступ к папке и свободное место, затем повторите действие."), exception);
         }
     }
@@ -77,7 +77,7 @@ public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore>
         {
             File.Move(FilePath, backupPath);
             _blocked = false;
-            logger.LogWarning("Corrupt group file preserved at {BackupPath}", backupPath);
+            logger.LogWarning("Corrupt group file preserved");
             return new FenceLoadResult([], Texts.F("Файл групп повреждён. Исходный файл сохранён: {0}. Можно создавать новые группы.", backupPath));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

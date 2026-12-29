@@ -60,7 +60,9 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
             else _bindingFailures = 0;
             if (result.Error != _lastError)
             {
-                if (result.Error is not null) _logger.LogWarning("Desktop icon snapshot: {Error}", result.Error);
+                if (result.Error is not null) _logger.LogWarning(
+                "Desktop icon snapshot incomplete. Connected={Connected} Position={CanPosition} AutoArrange={AutoArrange} Retryable={Retryable}",
+                result.Connected, result.CanPosition, result.AutoArrange, result.Retryable);
                 else _logger.LogInformation("Desktop icon reader connected; Icons={Count}", result.Icons.Count);
                 _lastError = result.Error;
             }
