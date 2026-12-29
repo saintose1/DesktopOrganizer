@@ -52,7 +52,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public RelayCommand OpenSettingsCommand { get; }
     /// <summary>Opens the Groups page with the group from an Overview card selected.</summary>
     public ParameterCommand OpenFenceCommand { get; }
-    public string ConnectionLabel => _desktop?.Connection.Connected == true ? Texts.T("Рабочий стол подключён") : Texts.T("Подключение к рабочему столу…");
+    public DesktopReadiness Readiness => _desktop?.Connection.Readiness ?? DesktopReadiness.Discovering;
+    public string ConnectionLabel => Describe(Readiness);
+    internal static string Describe(DesktopReadiness readiness) => readiness switch
+    {
+        DesktopReadiness.Ready => Texts.T("Рабочий стол подключён"),
+        DesktopReadiness.Reading => Texts.T("Чтение значков…"),
+        DesktopReadiness.AutoArrange => Texts.T("Отключите «Упорядочить значки автоматически» на рабочем столе для группировки иконок."),
+        DesktopReadiness.Unavailable => Texts.T("Группировка недоступна. Проверьте рабочий стол."),
+        DesktopReadiness.Fallback => Texts.T("Резервный режим. Прокрутка ShellHook недоступна."),
+        DesktopReadiness.RecoveryFailed => Texts.T("Проверьте доступ к журналу восстановления."),
+        _ => Texts.T("Подключение к рабочему столу…")
+    };
     public bool IsDesktopConnected => _desktop?.Connection.Connected == true;
 
     public string Title => Texts.T("DesktopOrganizer — группы");
@@ -446,6 +457,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         OnPropertyChanged(nameof(DesktopStatus));
         OnPropertyChanged(nameof(ConnectionLabel));
+        OnPropertyChanged(nameof(Readiness));
+        OnPropertyChanged(nameof(Map));
         OnPropertyChanged(nameof(IsDesktopConnected));
         OnPropertyChanged(nameof(DesktopDiagnostics));
         OnPropertyChanged(nameof(IconStatus));

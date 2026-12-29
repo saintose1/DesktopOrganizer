@@ -16,8 +16,9 @@ public sealed class FenceAppearanceTests
         File.WriteAllText(store.FilePath, $$"""[{"Id":"{{Guid.NewGuid()}}","Name":"Legacy","X":5,"Y":10,"Width":300,"Height":200}]""");
         var result = store.Load();
         Assert.Null(result.Warning);
-        Assert.Equal(FenceAppearance.Default, Assert.Single(result.Fences).Appearance);
-        Assert.Equal(0x690A101Bu, AppearancePixels.FromHex(FenceAppearance.Default.BodyColor, FenceAppearance.Default.BodyOpacity));
+        var legacy = Assert.Single(result.Fences).Appearance;
+        Assert.Equal(new FenceAppearance(), legacy);
+        Assert.Equal(0x690A101Bu, AppearancePixels.FromHex(legacy.BodyColor, legacy.BodyOpacity));
     }
 
     [Fact]

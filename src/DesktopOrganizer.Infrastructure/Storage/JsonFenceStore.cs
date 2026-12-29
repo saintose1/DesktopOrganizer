@@ -104,7 +104,7 @@ public sealed class JsonFenceStore(string dataDirectory, ILogger<JsonFenceStore>
         public string[]? AutoSort { get; init; } // Missing in files written before auto-sort rules.
         public Fence ToFence() => new(Id, Name, X, Y, Width, Height, IsCollapsed,
             (Icons ?? throw new JsonException("Icons cannot be null.")).Select(i =>
-                (i ?? throw new JsonException("Icon assignment cannot be null.")).ToAssignment()), Appearance, AutoSort ?? [], IsSearch);
+                (i ?? throw new JsonException("Icon assignment cannot be null.")).ToAssignment()), Appearance ?? new FenceAppearance(), AutoSort ?? [], IsSearch);
         public static FenceDocument FromFence(Fence fence) => new()
         {
             Id = fence.Id, Name = fence.Name, X = fence.X, Y = fence.Y, Width = fence.Width, Height = fence.Height,

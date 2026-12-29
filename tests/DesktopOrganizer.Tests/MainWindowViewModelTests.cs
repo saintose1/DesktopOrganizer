@@ -78,7 +78,7 @@ public sealed class MainWindowViewModelTests
         vm.AppearanceEditor.TextColor = "#FF0000";
         Assert.False(vm.AppearanceEditor.HasError); Assert.Equal("#FF0000", vm.SelectedFence!.Appearance.TextColor);
         vm.AppearanceEditor.FontSize = "NaN";
-        Assert.True(vm.AppearanceEditor.HasError); Assert.Equal(16, vm.SelectedFence.Appearance.FontSize);
+        Assert.True(vm.AppearanceEditor.HasError); Assert.Equal(original!.Appearance.FontSize, vm.SelectedFence.Appearance.FontSize);
     }
 
     [Fact]

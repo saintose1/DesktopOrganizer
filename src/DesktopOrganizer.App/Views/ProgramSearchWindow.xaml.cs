@@ -26,7 +26,7 @@ public partial class ProgramSearchWindow : Window
             await model.LoadAsync();
         };
         Closing += (_, _) => _closing = true;
-        Closed += (_, _) => model.Opened -= Dismiss;
+        Closed += (_, _) => { model.Opened -= Dismiss; model.Dispose(); };
     }
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
@@ -34,8 +34,9 @@ public partial class ProgramSearchWindow : Window
         if (e.Key == Key.Escape) { e.Handled = true; Dismiss(); }
         else if (e.Key == Key.Enter && _model.OpenCommand.CanExecute(null))
         { e.Handled = true; _model.OpenCommand.Execute(null); }
-        else if (e.Key == Key.Down && SearchBox.IsKeyboardFocusWithin && _model.Selected is not null)
+        else if (e.Key == Key.Down && SearchBox.IsKeyboardFocusWithin && _model.Results.Count > 0)
         {
+            _model.Selected ??= _model.Results[0];
             ResultsList.ScrollIntoView(_model.Selected);
             if (ResultsList.ItemContainerGenerator.ContainerFromItem(_model.Selected) is ListBoxItem selected) selected.Focus();
             e.Handled = true;

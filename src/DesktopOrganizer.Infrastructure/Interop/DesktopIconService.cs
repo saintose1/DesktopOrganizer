@@ -516,7 +516,7 @@ public sealed partial class DesktopIconService : IDesktopIconService, IDesktopSe
                 var error = !canPosition ? Texts.T("Отключите «Упорядочить значки автоматически» на рабочем столе для группировки иконок.") :
                     failed > 0 ? Texts.F("Не удалось прочитать {0} из {1} иконок: {2}", failed, readCount, firstFailure) : null;
                 var snapshot = new DesktopIconSnapshot(true, canPosition, icons, cached?.Metrics ?? new IconGridMetrics(stepX, stepY, itemWidth, itemHeight, offsetX, offsetY).Validated(), error,
-                _lease.Grid ? Texts.T("Сетка Explorer временно отключена; восстановится при закрытии приложения.") : null);
+                _lease.Grid ? Texts.T("Сетка Explorer временно отключена; восстановится при закрытии приложения.") : null) { AutoArrange = !canPosition };
                 if (error is null && scope is null) { _completeSnapshot = snapshot; _completeDpi = finalDpi; }
                 return snapshot;
             }

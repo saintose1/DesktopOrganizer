@@ -76,9 +76,12 @@ public sealed class SettingsViewModel : ObservableObject
     private void SetLanguage(string language)
     {
         if (Texts.Language == language && _currentPreferences.Language == language) return;
-        try { SavePreferences(new(AutoExpandOnHover, ExpandAnimationSeconds, CollapseAnimationSeconds, language, _currentPreferences.Theme, _currentPreferences.ConcealCollapsedItems)); }
+        try
+        {
+            SavePreferences(new(AutoExpandOnHover, ExpandAnimationSeconds, CollapseAnimationSeconds, language, _currentPreferences.Theme, _currentPreferences.ConcealCollapsedItems));
+            Texts.SetLanguage(language);
+        }
         catch (Exception error) { ReportPreferences(error); }
-        Texts.SetLanguage(language); // the window, tray menu and new messages switch at once
         OnPropertyChanged(nameof(IsRussian)); OnPropertyChanged(nameof(IsEnglish));
     }
     private void SavePreferences(AppPreferences preferences)

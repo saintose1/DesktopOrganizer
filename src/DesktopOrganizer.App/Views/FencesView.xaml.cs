@@ -4,6 +4,14 @@ using System.Windows.Controls;
 using DesktopOrganizer.App.ViewModels;
 using DesktopOrganizer.Core.Localization;
 namespace DesktopOrganizer.App.Views;
+public sealed class GroupDetailsConverter : System.Windows.Data.IMultiValueConverter
+{
+    public object Convert(object[] values, Type type, object parameter, System.Globalization.CultureInfo culture) =>
+        values[0] is Core.Models.Fence f ? $"{MainWindowViewModel.IconsText(f.Icons.Length)} · {f.Width:0} × {f.Height:0}" : "";
+    public object[] ConvertBack(object value, Type[] types, object parameter, System.Globalization.CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
 public partial class FencesView : UserControl
 {
     public FencesView() => InitializeComponent();

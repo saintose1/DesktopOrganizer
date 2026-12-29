@@ -6,12 +6,14 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <TextBlock Text="{l:Tr 'Правила'}" Style="{StaticResource PageTitle}" Margin="0,0,0,6" />
+        <DockPanel Margin="0,0,0,8">
+            <CheckBox x:Name="Help" Style="{StaticResource ChipCheck}" DockPanel.Dock="Right" Content="{l:Tr 'Как это работает'}" AutomationProperties.AutomationId="RulesHelp"/>
+            <TextBlock Text="{l:Tr 'Правила'}" Style="{StaticResource PageTitle}"/>
+        </DockPanel>
         <TextBlock Grid.Row="1" Text="{l:Tr 'Правила сами раскладывают новые файлы рабочего стола по группам.'}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" MaxWidth="720" HorizontalAlignment="Left" Margin="0,0,0,16" />
         <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="0,0,8,0">
-                <Border Style="{StaticResource Card}" Padding="20,6,20,10" Margin="0,0,0,16">
-                    <Expander Header="{l:Tr 'Как это работает'}" IsExpanded="True" Margin="0" AutomationProperties.AutomationId="RulesHelp">
+                <Border Style="{StaticResource Card}" Margin="0,0,0,16" Visibility="{Binding IsChecked, ElementName=Help, Converter={StaticResource BoolToVisibility}}">
                         <StackPanel>
                             <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
                                 <Run Text="{l:Tr 'Правило — это маска имени файла и группа. Когда на рабочем столе появляется новый файл (скачали, сохранили, создали ярлык), программа сама кладёт его в группу, чья маска ему подходит.'}" />
@@ -71,7 +73,6 @@
                                 <TextBlock Grid.Row="6" Grid.Column="1" Style="{StaticResource Meaning}" Text="{l:Tr 'короткая запись: программа сама превратит её в *.pdf. Большие и маленькие буквы не различаются.'}" />
                             </Grid>
                         </StackPanel>
-                    </Expander>
                 </Border>
                 <Border Style="{StaticResource Card}" Padding="0">
                     <StackPanel>
@@ -97,7 +98,7 @@
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="110" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{Binding Mask}" FontFamily="Consolas" FontSize="15" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Mask}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Mask}" FontFamily="{StaticResource Mono}" FontSize="15" VerticalAlignment="Center" />
                                             <TextBlock Grid.Column="1" Text="{Binding FenceName}" FontSize="15" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                             <Button Grid.Column="2" Content="{l:Tr 'Удалить'}" HorizontalAlignment="Right" Padding="12,5" FontSize="13"
                                                     Command="{Binding DataContext.RemoveRuleCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}" />
@@ -151,7 +152,17 @@
                     </Border>
                     <Border Grid.Column="2" Style="{StaticResource Card}">
                         <StackPanel>
-                            <TextBlock Text="{l:Tr 'Предпросмотр'}" Style="{StaticResource SectionTitle}" Margin="0,0,0,14" />
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                <Ellipse Width="8" Height="8" Margin="0,0,8,0">
+                                    <Ellipse.Style>
+                                        <Style TargetType="Ellipse">
+                                            <Setter Property="Fill" Value="{DynamicResource StatusOnline}"/>
+                                            <Style.Triggers><DataTrigger Binding="{Binding RulePreview.Count}" Value="0"><Setter Property="Fill" Value="{DynamicResource Muted}"/></DataTrigger></Style.Triggers>
+                                        </Style>
+                                    </Ellipse.Style>
+                                </Ellipse>
+                                <TextBlock Text="{l:Tr 'Предпросмотр'}" Style="{StaticResource SectionTitle}"/>
+                            </StackPanel>
                             <TextBlock Text="{Binding RulePreviewSummary}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,10" AutomationProperties.AutomationId="RulePreviewSummary" />
                             <ItemsControl ItemsSource="{Binding RulePreview}">
                                 <ItemsControl.ItemTemplate>

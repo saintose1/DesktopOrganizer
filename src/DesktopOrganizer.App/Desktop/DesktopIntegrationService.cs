@@ -69,6 +69,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     private PresentationPhase _phase;
     public bool IsPresentingTransition => _phase == PresentationPhase.Transition;
     private string? _lastError;
+    public IReadOnlyList<DesktopArea> WorkAreas => _host.WorkAreas;
     public DesktopConnection Connection { get; private set; } = new(false, 0, "Desktop discovery pending");
     public event EventHandler? ConnectionChanged;
     public event EventHandler<FenceInteractionEventArgs>? Interaction;
@@ -620,7 +621,7 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
                 Publish(new(false, 0, _host.Diagnostics, "No validated desktop host; retrying", _icons?.Status ?? "")); return;
             }
             // Fast path for the 2s health tick when Explorer handles, desktop geometry, and all surfaces are unchanged.
-            if (!_surfacesDirty && Connection.Connected && _lastError is null) return;
+            if (!_surfacesDirty && Connection.Connected && _lastError is null) { Publish(Connection); return; }
             var area = _host.GetArea();
             // During fullscreen Alt-Tab, display mode changes, or lock screen, Explorer can transiently
             // report an empty client rect; keep existing surfaces rather than tearing them down and recreating.
@@ -669,6 +670,11 @@ public sealed class DesktopIntegrationService : IDesktopIntegration, IDisposable
     }
     private void Publish(DesktopConnection state)
     {
+        var readiness = _icons?.Readiness ?? DesktopReadiness.Unavailable;
+        if (!state.Connected) readiness = DesktopReadiness.Discovering;
+        else if (state.Error is not null || !_interactionAllowed) readiness = DesktopReadiness.Unavailable;
+        else if (readiness == DesktopReadiness.Ready && !_host.CanClip) readiness = DesktopReadiness.Fallback;
+        if (state.Readiness != readiness) state = state with { Readiness = readiness };
         if (state == Connection) return;
         Connection = state;
         _logger.LogInformation("Desktop integration: {State}; Surfaces={Count}; {Diagnostics}; {Icons}; Error={Error}",

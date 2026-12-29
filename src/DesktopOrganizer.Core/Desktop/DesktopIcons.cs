@@ -23,6 +23,7 @@ public readonly record struct IconGridMetrics(double StepX, double StepY, double
 public sealed record DesktopIconSnapshot(bool Connected, bool CanPosition, IReadOnlyList<DesktopIcon> Icons,
     IconGridMetrics Metrics, string? Error = null, string? Notice = null)
 {
+    public bool AutoArrange { get; init; }
     public bool Retryable { get; init; }
 }
 public readonly record struct DesktopIconTarget(string StableId, DesktopPoint Position);

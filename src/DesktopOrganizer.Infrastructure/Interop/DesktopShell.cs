@@ -20,6 +20,17 @@ public static class DesktopShell
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
+    public static DesktopArea? WindowWorkArea(nint window)
+    {
+        var info = new NativeMethods.MonitorInfo { Size = (uint)Marshal.SizeOf<NativeMethods.MonitorInfo>() };
+        if (!NativeMethods.GetMonitorInfo(MonitorFromWindow(window, 2), ref info)) return null;
+        var work = info.Work;
+        return new(work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromWindow(nint window, uint flags);
+
     public static void PlacePopup(nint window, DesktopPoint anchor)
     {
         using var dpi = new DesktopDpiScope();

@@ -8,7 +8,8 @@ public enum FenceTitleAlignment { Left, Center, Right }
 /// <summary>Validated, platform-independent visual settings. Opacity is a percentage.</summary>
 public sealed record FenceAppearance
 {
-    public static FenceAppearance Default { get; } = new();
+    public static FenceAppearance Default { get; } = new("Segoe UI", 14, textColor: "#EDEDED",
+        headerColor: "#18181B", headerOpacity: 88, bodyColor: "#141417", bodyOpacity: 68, borderColor: "#EDEDED", borderOpacity: 18);
     public string FontFamily { get; }
     public double FontSize { get; }
     public bool Bold { get; }

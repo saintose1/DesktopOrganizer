@@ -1,9 +1,12 @@
 using System.IO;
+using DesktopOrganizer.Core.Desktop;
 using System.Collections.ObjectModel;
 using DesktopOrganizer.Core.Localization;
 using DesktopOrganizer.Core.Models;
 
 namespace DesktopOrganizer.App.ViewModels;
+
+public sealed record DesktopMapData(IReadOnlyList<DesktopArea> Monitors, IReadOnlyList<Fence> Groups);
 
 public enum AppPage { Overview, Fences, Rules, Settings }
 
@@ -44,6 +47,9 @@ public sealed partial class MainWindowViewModel
 {
     private const int OverviewItemsPerGroup = 6;
     public ObservableCollection<OverviewGroup> OverviewGroups { get; } = [];
+    public int IconCount => _fences.Sum(f => f.Icons.Length);
+    public int RuleCount => _fences.Sum(f => f.AutoSort.Length);
+    public DesktopMapData Map => new(_desktop?.WorkAreas ?? [], _fences.ToArray());
     private string _statsText = "";
     public string StatsText { get => _statsText; private set => SetProperty(ref _statsText, value); }
     public bool HasNoGroups => _fences.Count == 0;
@@ -68,9 +74,10 @@ public sealed partial class MainWindowViewModel
                 "+" + more, more > 0, fence.Icons.Length == 0,
                 fence.IsCollapsed ? Texts.T("Свёрнута") : Texts.T("Развёрнута")));
         }
-        var items = _fences.Sum(f => f.Icons.Length);
-        var rules = _fences.Sum(f => f.AutoSort.Length);
-        StatsText = string.Join("   |   ", GroupsText(_fences.Count), ItemsText(items), RulesText(rules));
+        OnPropertyChanged(nameof(IconCount));
+        OnPropertyChanged(nameof(RuleCount));
+        OnPropertyChanged(nameof(Map));
+        StatsText = string.Join("   |   ", GroupsText(_fences.Count), ItemsText(IconCount), RulesText(RuleCount));
         OnPropertyChanged(nameof(HasNoGroups)); OnPropertyChanged(nameof(NothingFound));
     }
 
@@ -93,7 +100,7 @@ public sealed partial class MainWindowViewModel
     {
         0 => Texts.F("{0} правило", n), 1 => Texts.F("{0} правила", n), _ => Texts.F("{0} правил", n),
     };
-    private static string IconsText(int n) => Category(n) switch
+    internal static string IconsText(int n) => Category(n) switch
     {
         0 => Texts.F("{0} значок", n), 1 => Texts.F("{0} значка", n), _ => Texts.F("{0} значков", n),
     };

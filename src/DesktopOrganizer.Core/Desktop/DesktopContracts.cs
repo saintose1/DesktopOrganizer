@@ -2,7 +2,12 @@ using DesktopOrganizer.Core.Models;
 
 namespace DesktopOrganizer.Core.Desktop;
 
-public sealed record DesktopConnection(bool Connected, int SurfaceCount, string Diagnostics, string? Error = null, string IconStatus = "");
+public enum DesktopReadiness { Discovering, Reading, AutoArrange, Unavailable, Fallback, RecoveryFailed, Ready }
+
+public sealed record DesktopConnection(bool Connected, int SurfaceCount, string Diagnostics, string? Error = null, string IconStatus = "")
+{
+    public DesktopReadiness Readiness { get; init; }
+}
 public sealed class FenceStateChangeRequest(IReadOnlyList<Fence> fences) : EventArgs
 {
     public IReadOnlyList<Fence> Fences { get; } = fences;
@@ -11,6 +16,7 @@ public sealed class FenceStateChangeRequest(IReadOnlyList<Fence> fences) : Event
 
 public interface IDesktopIntegration
 {
+    IReadOnlyList<DesktopArea> WorkAreas => [];
     DesktopConnection Connection { get; }
     bool IsPresentingTransition => false;
     event EventHandler? ConnectionChanged;

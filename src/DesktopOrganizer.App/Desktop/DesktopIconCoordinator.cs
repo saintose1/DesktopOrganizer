@@ -77,6 +77,21 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         set { if (_concealWhenIdle == value) return; _concealWhenIdle = value; if (value) UpdateConcealmentHeader(null); }
     }
     public IconGridMetrics Metrics { get; private set; } = IconGridMetrics.Default;
+    private DesktopReadiness _readiness = DesktopReadiness.Reading;
+    private bool _journalFailed;
+    internal DesktopReadiness Readiness => _journalFailed ? DesktopReadiness.RecoveryFailed : _readiness;
+    internal static DesktopReadiness Assess(DesktopIconSnapshot snapshot) =>
+        !snapshot.Connected ? DesktopReadiness.Reading :
+        snapshot.AutoArrange ? DesktopReadiness.AutoArrange :
+        !snapshot.CanPosition || snapshot.Error is not null ? DesktopReadiness.Unavailable : DesktopReadiness.Ready;
+
+    private void SetReadiness(DesktopReadiness value)
+    {
+        if (_readiness == value) return;
+        _readiness = value;
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     public string Status { get; private set; } = "Desktop icons: discovery pending";
     public event EventHandler? StatusChanged;
     public event Action? GestureSettled;
@@ -298,7 +313,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             if (generation != _host.InventoryGeneration) { RequestObservation(); return; }
             // An idle read started before a complete fast drag must not consume that newer drop.
             if (Busy() || _explorerGesture.Sequence != sequence) { RequestObservation(DispatcherPriority.Input); return; }
-            SetStatus($"Desktop icons: {(snapshot.Connected ? snapshot.Icons.Count.ToString() : "Disconnected")}" +
+            if (snapshot.Error is not null || !snapshot.Connected) SetReadiness(Assess(snapshot));
+        SetStatus($"Desktop icons: {(snapshot.Connected ? snapshot.Icons.Count.ToString() : "Disconnected")}" +
                 (snapshot.Error is null ? snapshot.Notice is null ? "" : " · " + snapshot.Notice : " · " + snapshot.Error));
             if (!snapshot.Connected) { _host.InvalidateInventory(); _previousMissing.Clear(); _initialized = false; _positioningAvailable = false; return; }
             // Retain the last complete snapshot and readiness through transient Explorer enumeration failures.
@@ -317,7 +333,8 @@ public sealed partial class DesktopIconCoordinator : IDisposable
             var matched = FenceIconLayout.Match(snapshot.Icons);
             if ((_icons is DesktopIconService service && service.LastInventoryView != _host.Handles) ||
                 !_host.AcceptInventory(generation, matched)) { RetryAfter(1); return; }
-            _baseline.Seed(matched.Keys);
+            SetReadiness(Assess(snapshot));
+        _baseline.Seed(matched.Keys);
             _baseline.Accept(_fences.SelectMany(f => f.Icons).Select(i => i.StableId));
             var metricsChanged = Metrics != snapshot.Metrics;
             Metrics = snapshot.Metrics; _host.IconMetrics = Metrics;
@@ -372,6 +389,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         catch (OperationCanceledException) { }
         catch (Exception exception)
         {
+            SetReadiness(DesktopReadiness.Unavailable);
             _host.Trace.Mark("Reconciliation.failure");
             _logger.LogWarning(exception, "Desktop icon reconciliation failed; durable assignment was not advanced");
             SetStatus("Desktop icons: " + exception.Message);
@@ -598,7 +616,9 @@ public sealed partial class DesktopIconCoordinator : IDisposable
     private void LoadRecovery()
     {
         if (_recoveryLoaded) return;
-        _recovery = _recoveryStore?.Load() ?? [];
+        try { _recovery = _recoveryStore?.Load() ?? []; }
+        catch { JournalFailed(); throw; }
+        _journalFailed = false;
         _armedIds = _recovery.Select(t => t.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
         _recoveryLoaded = true;
     }
@@ -618,7 +638,7 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         var pending = _recovery.Concat(before.Where(t => OnMonitors(present[t.StableId]))).Concat(next)
             .DistinctBy(t => t.StableId, FenceIconLayout.IdentityComparer).ToArray();
         var operation = new IconRecoveryJournal(2, Guid.NewGuid(), RecoveryPhase.Prepared, pending, before, next);
-        _recoveryStore?.SaveJournal(operation);
+        SaveJournal(operation);
         _operation = operation;
         _recovery = pending;
         _armedIds = pending.Select(t => t.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
@@ -653,12 +673,27 @@ public sealed partial class DesktopIconCoordinator : IDisposable
         }
     }
 
+    private void JournalFailed()
+    {
+        _journalFailed = true;
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void SaveJournal(IconRecoveryJournal journal)
+    {
+        try { _recoveryStore?.SaveJournal(journal); }
+        catch { JournalFailed(); throw; }
+        if (!_journalFailed) return;
+        _journalFailed = false;
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     private void WriteRecovery(IReadOnlyList<DesktopIconTarget> next)
     {
         LoadRecovery();
         if (_operation is null && _recovery.SequenceEqual(next)) return;
         if (_recoveryStore is null && next.Count != 0) throw new InvalidOperationException("Missing recovery journal.");
-        _recoveryStore?.SaveJournal(new(2, _operation?.OperationId ?? Guid.NewGuid(), RecoveryPhase.Committed, next, [], next));
+        SaveJournal(new(2, _operation?.OperationId ?? Guid.NewGuid(), RecoveryPhase.Committed, next, [], next));
         _recovery = next;
         _armedIds = next.Select(t => t.StableId).ToHashSet(FenceIconLayout.IdentityComparer);
         _operation = null;

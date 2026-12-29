@@ -10,14 +10,70 @@
   </UserControl.Resources>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="0,0,10,0">
-      <TextBlock Text="{l:Tr 'Внешний вид группы'}" Style="{StaticResource SectionTitle}" FontSize="22" />
       <TextBlock Text="{Binding SelectedFence.Name, TargetNullValue={l:Tr 'Выберите группу'}, FallbackValue={l:Tr 'Выберите группу'}}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,14" />
       <StackPanel IsEnabled="{Binding CanEdit}">
         <StackPanel DataContext="{Binding AppearanceEditor}">
-          <Expander Header="{l:Tr 'Заголовок'}" IsExpanded="True">
+          <DockPanel Margin="0,0,0,8">
+            <Button DockPanel.Dock="Right" Content="{l:Tr 'Сбросить'}" Command="{Binding ResetAppearanceCommand}" AutomationProperties.AutomationId="ForestPreset" Padding="12,4"/>
+            <TextBlock Text="{l:Tr 'Предпросмотр'}" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+          </DockPanel>
+          <Border CornerRadius="12" Background="{DynamicResource Base}" Padding="16">
+          <Border x:Name="Preview" CornerRadius="10" MaxWidth="340" BorderThickness="1" AutomationProperties.AutomationId="AppearancePreview">
+            <Border.BorderBrush>
+              <MultiBinding Converter="{StaticResource HexOpacityBrush}">
+                <Binding Path="BorderColor" />
+                <Binding Path="BorderOpacity" />
+              </MultiBinding>
+            </Border.BorderBrush>
+            <Border.Background>
+              <MultiBinding Converter="{StaticResource HexOpacityBrush}">
+                <Binding Path="BodyColor" />
+                <Binding Path="BodyOpacity" />
+              </MultiBinding>
+            </Border.Background>
+            <StackPanel>
+              <Border Height="36" CornerRadius="9,9,0,0">
+                <Border.Background>
+                  <MultiBinding Converter="{StaticResource HexOpacityBrush}">
+                    <Binding Path="HeaderColor" />
+                    <Binding Path="HeaderOpacity" />
+                  </MultiBinding>
+                </Border.Background>
+                <TextBlock Text="{Binding Name}" FontFamily="{Binding FontFamily}" FontSize="{Binding FontSize, FallbackValue=14}" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" VerticalAlignment="Center" Margin="11,0,49,0" TextTrimming="CharacterEllipsis" x:Name="PreviewTitle">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="HorizontalAlignment" Value="Left" />
+                      <Setter Property="FontWeight" Value="Normal" />
+                      <Setter Property="FontStyle" Value="Normal" />
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Bold}" Value="True"><Setter Property="FontWeight" Value="Bold" /></DataTrigger>
+                        <DataTrigger Binding="{Binding Italic}" Value="True"><Setter Property="FontStyle" Value="Italic" /></DataTrigger>
+                        <DataTrigger Binding="{Binding Alignment}" Value="Center"><Setter Property="HorizontalAlignment" Value="Center" /></DataTrigger>
+                        <DataTrigger Binding="{Binding Alignment}" Value="Right"><Setter Property="HorizontalAlignment" Value="Right" /></DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
+              </Border>
+              <UniformGrid Columns="3" Margin="6,8,6,8">
+                <StackPanel><Path Style="{StaticResource Vector}" Stroke="{Binding TextColor, Converter={StaticResource HexBrush}}" Data="{StaticResource IconCategoryGlobe}" Margin="8" /><TextBlock Text="{l:Tr 'Браузер'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
+                <StackPanel><Path Style="{StaticResource Vector}" Stroke="{Binding TextColor, Converter={StaticResource HexBrush}}" Data="{StaticResource IconCategoryCode}" Margin="8" /><TextBlock Text="{l:Tr 'Редактор'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
+                <StackPanel><Path Style="{StaticResource Vector}" Stroke="{Binding TextColor, Converter={StaticResource HexBrush}}" Data="{StaticResource IconCategoryTerminal}" Margin="8" /><TextBlock Text="{l:Tr 'Терминал'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
+              </UniformGrid>
+            </StackPanel>
+          </Border>
+          </Border>
+          <Grid Margin="0,12,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="156"/></Grid.ColumnDefinitions>
             <StackPanel>
               <TextBlock Text="{l:Tr 'Название'}" Style="{StaticResource FieldLabel}" />
               <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="FenceName" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <TextBlock Text="{l:Tr 'Цвет текста'}" Style="{StaticResource FieldLabel}" />
+              <views:ColorPickerField Color="{Binding TextColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="TitleColor" />
+            </StackPanel>
+          </Grid>
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition />
@@ -39,12 +95,10 @@
                   <TextBox Text="{Binding FontSize, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="TitleSize" ToolTip="{l:Tr 'От 8 до 28; высота заголовка остаётся прежней'}" />
                 </StackPanel>
               </Grid>
-              <StackPanel Orientation="Horizontal">
+          <DockPanel Margin="0,4,0,4">
                 <CheckBox Style="{StaticResource ChipCheck}" Content="{l:Tr 'Жирный'}" IsChecked="{Binding Bold}" AutomationProperties.AutomationId="TitleBold" />
                 <CheckBox Style="{StaticResource ChipCheck}" Content="{l:Tr 'Курсив'}" IsChecked="{Binding Italic}" AutomationProperties.AutomationId="TitleItalic" />
-              </StackPanel>
-              <TextBlock Text="{l:Tr 'Выравнивание'}" Style="{StaticResource FieldLabel}" />
-              <ComboBox ItemsSource="{Binding Alignments}" SelectedItem="{Binding Alignment}" AutomationProperties.AutomationId="TitleAlignment">
+              <ComboBox Margin="12,0,0,0" AutomationProperties.Name="{l:Tr 'Выравнивание'}" ItemsSource="{Binding Alignments}" SelectedItem="{Binding Alignment}" AutomationProperties.AutomationId="TitleAlignment">
                 <ComboBox.ItemTemplate>
                   <DataTemplate>
                     <TextBlock>
@@ -65,89 +119,26 @@
                   </DataTemplate>
                 </ComboBox.ItemTemplate>
               </ComboBox>
-              <TextBlock Text="{l:Tr 'Цвет текста'}" Style="{StaticResource FieldLabel}" />
-              <views:ColorPickerField Color="{Binding TextColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="TitleColor" />
-            </StackPanel>
-          </Expander>
-          <Expander Header="{l:Tr 'Панель заголовка'}">
-            <StackPanel>
-              <TextBlock Text="{l:Tr 'Цвет'}" Style="{StaticResource FieldLabel}" />
-              <views:ColorPickerField Color="{Binding HeaderColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="HeaderColor" />
-              <TextBlock Style="{StaticResource FieldLabel}">
-                <Run Text="{l:Tr 'Непрозрачность: '}" />
-                <Run Text="{Binding HeaderOpacity, Mode=OneWay, StringFormat={}{0:F0}%}" />
-              </TextBlock>
-              <Slider Value="{Binding HeaderOpacity, Mode=TwoWay}" AutomationProperties.AutomationId="HeaderOpacity" />
-            </StackPanel>
-          </Expander>
-          <Expander Header="{l:Tr 'Основной фон'}">
-            <StackPanel>
-              <TextBlock Text="{l:Tr 'Цвет'}" Style="{StaticResource FieldLabel}" />
-              <views:ColorPickerField Color="{Binding BodyColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="BodyColor" />
-              <TextBlock Style="{StaticResource FieldLabel}">
-                <Run Text="{l:Tr 'Непрозрачность: '}" />
-                <Run Text="{Binding BodyOpacity, Mode=OneWay, StringFormat={}{0:F0}%}" />
-              </TextBlock>
-              <Slider Value="{Binding BodyOpacity, Mode=TwoWay}" AutomationProperties.AutomationId="BodyOpacity" />
-            </StackPanel>
-          </Expander>
-          <Expander Header="{l:Tr 'Рамка'}">
-            <StackPanel>
-              <TextBlock Text="{l:Tr 'Цвет'}" Style="{StaticResource FieldLabel}" />
-              <views:ColorPickerField Color="{Binding BorderColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="BorderColor" />
-              <TextBlock Style="{StaticResource FieldLabel}">
-                <Run Text="{l:Tr 'Непрозрачность: '}" />
-                <Run Text="{Binding BorderOpacity, Mode=OneWay, StringFormat={}{0:F0}%}" />
-              </TextBlock>
-              <Slider Value="{Binding BorderOpacity, Mode=TwoWay}" AutomationProperties.AutomationId="BorderOpacity" />
-            </StackPanel>
-          </Expander>
+          </DockPanel>
+          <DockPanel Margin="0,8,0,0">
+            <TextBlock Text="{l:Tr 'Панель заголовка'}" Width="124" FontSize="13" VerticalAlignment="Center"/>
+            <views:ColorPickerField Color="{Binding HeaderColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="148" AutomationProperties.AutomationId="HeaderColor"/>
+            <TextBlock DockPanel.Dock="Right" Text="{Binding HeaderOpacity, StringFormat={}{0:0}%}" Style="{StaticResource Number}" Width="48" TextAlignment="Right"/>
+            <Slider Margin="12,0,0,0" Value="{Binding HeaderOpacity, Mode=TwoWay}" AutomationProperties.Name="{l:Tr 'Панель заголовка'}" AutomationProperties.AutomationId="HeaderOpacity"/>
+          </DockPanel>
+          <DockPanel Margin="0,8,0,0">
+            <TextBlock Text="{l:Tr 'Основной фон'}" Width="124" FontSize="13" VerticalAlignment="Center"/>
+            <views:ColorPickerField Color="{Binding BodyColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="148" AutomationProperties.AutomationId="BodyColor"/>
+            <TextBlock DockPanel.Dock="Right" Text="{Binding BodyOpacity, StringFormat={}{0:0}%}" Style="{StaticResource Number}" Width="48" TextAlignment="Right"/>
+            <Slider Margin="12,0,0,0" Value="{Binding BodyOpacity, Mode=TwoWay}" AutomationProperties.Name="{l:Tr 'Основной фон'}" AutomationProperties.AutomationId="BodyOpacity"/>
+          </DockPanel>
+          <DockPanel Margin="0,8,0,0">
+            <TextBlock Text="{l:Tr 'Рамка'}" Width="124" FontSize="13" VerticalAlignment="Center"/>
+            <views:ColorPickerField Color="{Binding BorderColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="148" AutomationProperties.AutomationId="BorderColor"/>
+            <TextBlock DockPanel.Dock="Right" Text="{Binding BorderOpacity, StringFormat={}{0:0}%}" Style="{StaticResource Number}" Width="48" TextAlignment="Right"/>
+            <Slider Margin="12,0,0,0" Value="{Binding BorderOpacity, Mode=TwoWay}" AutomationProperties.Name="{l:Tr 'Рамка'}" AutomationProperties.AutomationId="BorderOpacity"/>
+          </DockPanel>
           <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" Visibility="{Binding HasError, Converter={StaticResource BoolToVisibility}}" Margin="0,4,0,8" />
-          <TextBlock Text="{l:Tr 'Предпросмотр'}" Style="{StaticResource SectionTitle}" FontSize="16" Margin="0,10,0,8" />
-          <Border x:Name="Preview" HorizontalAlignment="Left" Width="300" BorderThickness="1" AutomationProperties.AutomationId="AppearancePreview">
-            <Border.BorderBrush>
-              <MultiBinding Converter="{StaticResource HexOpacityBrush}">
-                <Binding Path="BorderColor" />
-                <Binding Path="BorderOpacity" />
-              </MultiBinding>
-            </Border.BorderBrush>
-            <Border.Background>
-              <MultiBinding Converter="{StaticResource HexOpacityBrush}">
-                <Binding Path="BodyColor" />
-                <Binding Path="BodyOpacity" />
-              </MultiBinding>
-            </Border.Background>
-            <StackPanel>
-              <Border Height="34">
-                <Border.Background>
-                  <MultiBinding Converter="{StaticResource HexOpacityBrush}">
-                    <Binding Path="HeaderColor" />
-                    <Binding Path="HeaderOpacity" />
-                  </MultiBinding>
-                </Border.Background>
-                <TextBlock Text="{Binding Name}" FontFamily="{Binding FontFamily}" FontSize="{Binding FontSize, FallbackValue=16}" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" VerticalAlignment="Center" Margin="12,0" TextTrimming="CharacterEllipsis" HorizontalAlignment="Left">
-                  <TextBlock.Style>
-                    <Style TargetType="TextBlock">
-                      <Setter Property="FontWeight" Value="Normal" />
-                      <Setter Property="FontStyle" Value="Normal" />
-                      <Style.Triggers>
-                        <DataTrigger Binding="{Binding Bold}" Value="True"><Setter Property="FontWeight" Value="Bold" /></DataTrigger>
-                        <DataTrigger Binding="{Binding Italic}" Value="True"><Setter Property="FontStyle" Value="Italic" /></DataTrigger>
-                        <DataTrigger Binding="{Binding Alignment}" Value="Center"><Setter Property="HorizontalAlignment" Value="Center" /></DataTrigger>
-                        <DataTrigger Binding="{Binding Alignment}" Value="Right"><Setter Property="HorizontalAlignment" Value="Right" /></DataTrigger>
-                      </Style.Triggers>
-                    </Style>
-                  </TextBlock.Style>
-                </TextBlock>
-              </Border>
-              <UniformGrid Columns="3" Margin="6,8,6,8">
-                <StackPanel><Path Style="{StaticResource Vector}" Data="{StaticResource IconCategoryGlobe}" Margin="8" /><TextBlock Text="{l:Tr 'Браузер'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
-                <StackPanel><Path Style="{StaticResource Vector}" Data="{StaticResource IconCategoryCode}" Margin="8" /><TextBlock Text="{l:Tr 'Редактор'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
-                <StackPanel><Path Style="{StaticResource Vector}" Data="{StaticResource IconCategoryTerminal}" Margin="8" /><TextBlock Text="{l:Tr 'Терминал'}" FontSize="12" HorizontalAlignment="Center" Foreground="{Binding TextColor, Converter={StaticResource HexBrush}}" /></StackPanel>
-              </UniformGrid>
-            </StackPanel>
-          </Border>
-          <Button Content="{l:Tr 'Лесной стиль'}" Command="{Binding ForestPresetCommand}" HorizontalAlignment="Left" Margin="0,12,0,0" ToolTip="{l:Tr 'Тёмно-зелёная рамка, засечки и мшистый акцент'}" AutomationProperties.AutomationId="ForestPreset" />
         </StackPanel>
         <TextBlock Text="{l:Tr 'Изменения видны на рабочем столе и сохраняются автоматически.'}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" FontSize="12" Margin="0,12,0,14" />
         <Expander Header="{l:Tr 'Авто-сортировка'}" IsExpanded="False" Margin="0,0,0,16">

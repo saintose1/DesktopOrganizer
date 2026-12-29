@@ -10,11 +10,13 @@ namespace DesktopOrganizer.App.ViewModels;
 public sealed class FenceAppearanceViewModel(Action<string, FenceAppearance> preview) : ObservableObject
 {
     private bool _loading;
-    private string _name = "", _fontFamily = FenceAppearance.Default.FontFamily, _fontSize = "16";
+    private string _name = "", _fontFamily = FenceAppearance.Default.FontFamily, _fontSize = FenceAppearance.Default.FontSize.ToString("G", CultureInfo.CurrentCulture);
     private bool _bold, _italic;
     private FenceTitleAlignment _alignment;
-    private string _textColor = "#FFFFFF", _headerColor = "#2D415A", _bodyColor = "#182742", _borderColor = "#BED2EB", _error = "";
-    private double _headerOpacity = 100, _bodyOpacity = FenceAppearance.Default.BodyOpacity, _borderOpacity = 100;
+    private string _textColor = FenceAppearance.Default.TextColor, _headerColor = FenceAppearance.Default.HeaderColor,
+        _bodyColor = FenceAppearance.Default.BodyColor, _borderColor = FenceAppearance.Default.BorderColor, _error = "";
+    private double _headerOpacity = FenceAppearance.Default.HeaderOpacity, _bodyOpacity = FenceAppearance.Default.BodyOpacity,
+        _borderOpacity = FenceAppearance.Default.BorderOpacity;
     private static readonly Lazy<IReadOnlyList<string>> InstalledFonts = new(() =>
         Fonts.SystemFontFamilies.Select(f => f.Source).Order(StringComparer.CurrentCultureIgnoreCase).ToArray());
     private string? _cachedFontKey;
@@ -31,8 +33,8 @@ public sealed class FenceAppearanceViewModel(Action<string, FenceAppearance> pre
             return _cachedFonts = installed.Append(FontFamily).Distinct(StringComparer.CurrentCultureIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
         }
     }
-    private RelayCommand? _forestPreset;
-    public RelayCommand ForestPresetCommand => _forestPreset ??= new(ApplyForestPreset);
+    private RelayCommand? _reset;
+    public RelayCommand ResetAppearanceCommand => _reset ??= new(() => { Apply(Name, FenceAppearance.Default); Update(); });
     public IReadOnlyList<FenceTitleAlignment> Alignments { get; } = Enum.GetValues<FenceTitleAlignment>();
     public string Error { get => _error; private set { if (SetProperty(ref _error, value)) OnPropertyChanged(nameof(HasError)); } }
     public bool HasError => Error.Length > 0;
@@ -49,21 +51,6 @@ public sealed class FenceAppearanceViewModel(Action<string, FenceAppearance> pre
     public double HeaderOpacity { get => _headerOpacity; set { if (SetProperty(ref _headerOpacity, value)) Update(); } }
     public double BodyOpacity { get => _bodyOpacity; set { if (SetProperty(ref _bodyOpacity, value)) Update(); } }
     public double BorderOpacity { get => _borderOpacity; set { if (SetProperty(ref _borderOpacity, value)) Update(); } }
-    /// <summary>Applies the Forest look to the selected group: serif title, dark moss panel, sage border.</summary>
-    private void ApplyForestPreset()
-    {
-        _loading = true;
-        try
-        {
-            _fontFamily = InstalledFonts.Value.Contains("Noto Serif", StringComparer.CurrentCultureIgnoreCase) ? "Noto Serif" : "Georgia";
-            _fontSize = "18"; _bold = true; _italic = false; _alignment = FenceTitleAlignment.Left;
-            _textColor = "#E4E6D3"; _headerColor = "#14221A"; _headerOpacity = 92;
-            _bodyColor = "#14221A"; _bodyOpacity = 85; _borderColor = "#86A35F"; _borderOpacity = 60; _error = "";
-            OnPropertyChanged(string.Empty);
-        }
-        finally { _loading = false; }
-        Update();
-    }
     public string TextPreview => PreviewColor(TextColor);
     public string HeaderPreview => PreviewColor(HeaderColor);
     public string BodyPreview => PreviewColor(BodyColor);
@@ -72,13 +59,13 @@ public sealed class FenceAppearanceViewModel(Action<string, FenceAppearance> pre
     {
         try { return FenceAppearance.NormalizeColor(value); } catch (ArgumentException) { return "#292331"; }
     }
-    public void Load(Fence? fence)
+    public void Load(Fence? fence) => Apply(fence?.Name ?? "", fence?.Appearance ?? FenceAppearance.Default);
+    private void Apply(string name, FenceAppearance a)
     {
         _loading = true;
         try
         {
-            var a = fence?.Appearance ?? FenceAppearance.Default;
-            _name = fence?.Name ?? ""; _fontFamily = a.FontFamily; _fontSize = a.FontSize.ToString("G", CultureInfo.CurrentCulture);
+            _name = name; _fontFamily = a.FontFamily; _fontSize = a.FontSize.ToString("G", CultureInfo.CurrentCulture);
             _bold = a.Bold; _italic = a.Italic; _alignment = a.Alignment;
             _textColor = a.TextColor; _headerColor = a.HeaderColor; _bodyColor = a.BodyColor; _borderColor = a.BorderColor;
             _headerOpacity = a.HeaderOpacity; _bodyOpacity = a.BodyOpacity; _borderOpacity = a.BorderOpacity; _error = "";

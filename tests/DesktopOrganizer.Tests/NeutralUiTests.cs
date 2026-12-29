@@ -1,4 +1,8 @@
 using DesktopOrganizer.App.ViewModels;
+using DesktopOrganizer.App.Views;
+using DesktopOrganizer.App.Desktop;
+using DesktopOrganizer.Core.Desktop;
+using DesktopOrganizer.Infrastructure;
 using DesktopOrganizer.Core.Localization;
 using DesktopOrganizer.Core.Models;
 using DesktopOrganizer.Infrastructure.Settings;
@@ -11,6 +15,114 @@ namespace DesktopOrganizer.Tests;
 [Collection("Interface language")]
 public sealed class NeutralUiTests
 {
+    private sealed class RejectOnce : IAppPreferencesStore
+    {
+        private AppPreferences _current = new(language: Texts.Russian);
+        private bool _reject = true;
+        public AppPreferences Load() => _current;
+        public void Save(AppPreferences preferences)
+        {
+            if (_reject) { _reject = false; throw new IOException(); }
+            _current = preferences;
+        }
+    }
+
+    [Fact]
+    public void RejectedLanguageChangeDoesNotLeakIntoNextSave()
+    {
+        var original = Texts.Language;
+        try
+        {
+            Texts.SetLanguage(Texts.Russian);
+            var store = new RejectOnce();
+            var vm = new SettingsViewModel(null, NullLogger<SettingsViewModel>.Instance, store) { IsEnglish = true };
+            Assert.True(vm.HasError);
+            Assert.True(vm.IsRussian);
+            vm.IsThemeLight = true;
+            Assert.Equal(Texts.Russian, store.Load().Language);
+            Assert.Equal(AppPreferences.LightTheme, store.Load().Theme);
+            vm.IsEnglish = true;
+            Assert.True(vm.IsEnglish);
+        }
+        finally { Texts.SetLanguage(original); }
+    }
+
+    [Fact]
+    public void DesktopStatusSeparatesInventoryPositioningAndFallback()
+    {
+        var snapshot = new DesktopIconSnapshot(true, false, [], default);
+        Assert.Equal(DesktopReadiness.Unavailable, DesktopIconCoordinator.Assess(snapshot));
+        Assert.Equal(DesktopReadiness.AutoArrange, DesktopIconCoordinator.Assess(snapshot with { AutoArrange = true }));
+        Assert.Equal(DesktopReadiness.Ready, DesktopIconCoordinator.Assess(snapshot with { CanPosition = true }));
+        var states = Enum.GetValues<DesktopReadiness>();
+        Assert.Equal(states.Length, states.Select(MainWindowViewModel.Describe).Distinct().Count());
+    }
+
+    [Theory]
+    [InlineData(1366, 728, 1.25)]
+    [InlineData(1366, 728, 1.5)]
+    [InlineData(1920, 1000, 2)]
+    public void WorkAreaRoundsDownToWholeDips(int width, int height, double scale)
+    {
+        var area = MainWindow.Available(width, height, new System.Windows.DpiScale(scale, scale));
+        Assert.InRange(width - area.Width * scale, 0, scale);
+        Assert.InRange(height - area.Height * scale, 0, scale);
+    }
+
+    [Fact]
+    public async Task ClosingAndReopeningSearchNeverOverlapsWalksOrPublishesStaleResults()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        int calls = 0;
+        var service = new ProgramShortcutSearch(token =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                entered.SetResult();
+                release.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                throw new IOException();
+            }
+            return [new("Latest", "missing.lnk")];
+        });
+        var old = new ProgramSearchViewModel(service);
+        var tasks = new List<Task> { old.LoadAsync() };
+        await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        var loading = old.Notice;
+        old.Dispose();
+        for (var i = 0; i < 20; i++)
+        {
+            using var closed = new ProgramSearchViewModel(service);
+            tasks.Add(closed.LoadAsync());
+        }
+        using var current = new ProgramSearchViewModel(service);
+        tasks.Add(current.LoadAsync());
+        Assert.Equal(1, calls);
+        release.Set();
+        await Task.WhenAll(tasks);
+        Assert.Equal(2, calls);
+        Assert.Empty(old.Results);
+        Assert.Equal(loading, old.Notice);
+        Assert.Equal("Latest", Assert.Single(current.Results).Name);
+    }
+
+    [Fact]
+    public async Task DuplicateShortcutRequiresExplicitChoiceAndMissingTargetIsReported()
+    {
+        using var dir = new TestDirectory();
+        var a = new ProgramShortcut("Editor", Path.Combine(dir.DirectoryPath, "a.lnk")) { Root = Environment.SpecialFolder.Programs };
+        var b = new ProgramShortcut("Editor", Path.Combine(dir.DirectoryPath, "b.lnk")) { Root = Environment.SpecialFolder.CommonPrograms };
+        using var model = new ProgramSearchViewModel(new ProgramShortcutSearch(_ => [b, a]));
+        await model.LoadAsync();
+        Assert.Equal(a, model.Results[0]);
+        Assert.NotEqual(a.AccessibleName, b.AccessibleName);
+        Assert.False(model.OpenCommand.CanExecute(null));
+        model.Selected = b;
+        Assert.True(model.OpenCommand.CanExecute(null));
+        model.OpenCommand.Execute(null);
+        Assert.Equal(Texts.T("Не удалось открыть ярлык."), model.Notice);
+    }
+
     private static MainWindowViewModel ViewModel(TestDirectory directory)
         => new(new JsonFenceStore(directory.DirectoryPath, NullLogger<JsonFenceStore>.Instance), NullLogger<MainWindowViewModel>.Instance);
 
@@ -161,19 +273,15 @@ public sealed class NeutralUiTests
     }
 
     [Fact]
-    public void ForestPresetAppliesTheForestAppearanceInOneUpdate()
+    public void ResetAppliesTheNewGroupAppearanceInOneUpdate()
     {
         var updates = new List<FenceAppearance>();
         var editor = new FenceAppearanceViewModel((_, appearance) => updates.Add(appearance));
-        editor.ForestPresetCommand.Execute(null);
+        editor.ResetAppearanceCommand.Execute(null);
         var applied = Assert.Single(updates);
-        Assert.Equal("#E4E6D3", applied.TextColor);
-        Assert.Equal("#14221A", applied.BodyColor);
-        Assert.Equal("#86A35F", applied.BorderColor);
-        Assert.Equal(85, applied.BodyOpacity);
-        Assert.Equal(60, applied.BorderOpacity);
-        Assert.True(applied.Bold);
-        Assert.Contains(applied.FontFamily, new[] { "Noto Serif", "Georgia" });
+        Assert.Equal(new Fence(Guid.NewGuid(), "New", 0, 0, 300, 240).Appearance, applied);
+        Assert.Equal(new FenceAppearance("Segoe UI", 14, textColor: "#EDEDED", headerColor: "#18181B", headerOpacity: 88,
+            bodyColor: "#141417", bodyOpacity: 68, borderColor: "#EDEDED", borderOpacity: 18), applied);
         Assert.False(editor.HasError);
     }
 
